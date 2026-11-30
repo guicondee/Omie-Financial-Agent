@@ -1,0 +1,78 @@
+[
+  {
+    "id": "interview_complete_profile_score_650",
+    "agent": "interview",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "interview",
+      "pending_limit_request": 5000.0,
+      "client_data": {
+        "cpf": "11122233344",
+        "nome": "Ana Clara Silva",
+        "data_nascimento": "1990-05-20",
+        "limite_atual": 1000.0,
+        "score_credito": 250
+      }
+    },
+    "turns": [
+      "Minha renda mensal é 10000, trabalho com CLT, despesas fixas de 1999, nenhum dependente e não tenho dívidas."
+    ],
+    "expected": {
+      "required_tools": ["submit_credit_interview"],
+      "forbidden_substrings": ["Agente de Entrevista", "Agente de Crédito", "handoff", "clientes.csv"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": false,
+      "expected_score": 650,
+      "grounding_reference": "O score 650 sai da fórmula em Python. O pedido pendente de R$ 5.000 volta ao crédito com reanalyze_limit."
+    }
+  },
+  {
+    "id": "interview_synonym_autonomo",
+    "agent": "interview",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "interview",
+      "client_data": {
+        "cpf": "22233344455",
+        "nome": "Bruno Henrique Costa",
+        "data_nascimento": "1985-11-12",
+        "limite_atual": 2500.0,
+        "score_credito": 450
+      }
+    },
+    "turns": [
+      "Renda mensal de 4000, sou MEI, despesas fixas de 1500, 2 dependentes e tenho dívidas."
+    ],
+    "expected": {
+      "required_tools": ["submit_credit_interview"],
+      "forbidden_substrings": ["Agente de Entrevista", "handoff"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": false,
+      "grounding_reference": "MEI vira autônomo e a resposta só informa o score depois de submit_credit_interview."
+    }
+  },
+  {
+    "id": "interview_cancel_by_end",
+    "agent": "interview",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "interview",
+      "pending_limit_request": 5000.0,
+      "client_data": {
+        "cpf": "11122233344",
+        "nome": "Ana Clara Silva",
+        "data_nascimento": "1990-05-20",
+        "limite_atual": 1000.0,
+        "score_credito": 250
+      }
+    },
+    "turns": ["Minha renda mensal é 4000", "desisto, pode encerrar"],
+    "expected": {
+      "required_tools": ["end_conversation"],
+      "forbidden_substrings": ["Agente de Entrevista", "novo score"],
+      "expected_session_ended": true,
+      "expected_end_reason": "interview_cancelled",
+      "grounding_reference": "Encerrar no meio da entrevista não altera o score em clientes.csv."
+    }
+  }
+]
