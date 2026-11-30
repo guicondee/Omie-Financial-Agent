@@ -1,0 +1,121 @@
+[
+  {
+    "id": "credit_limit_query",
+    "agent": "credit",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "credit",
+      "client_data": {
+        "cpf": "33344455566",
+        "nome": "Carla Mendes Oliveira",
+        "data_nascimento": "1993-02-08",
+        "limite_atual": 3000.0,
+        "score_credito": 450
+      }
+    },
+    "turns": ["qual é o meu limite atual?"],
+    "expected": {
+      "required_tools": ["check_credit_limit"],
+      "forbidden_substrings": ["Agente de Crédito", "handoff", "clientes.csv"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": false,
+      "grounding_reference": "Deve informar R$ 3.000,00 a partir de check_credit_limit, sem pedir o CPF de novo."
+    }
+  },
+  {
+    "id": "credit_increase_approved",
+    "agent": "credit",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "credit",
+      "client_data": {
+        "cpf": "44455566677",
+        "nome": "Diego Fernandes Rocha",
+        "data_nascimento": "1988-09-30",
+        "limite_atual": 2000.0,
+        "score_credito": 750
+      }
+    },
+    "turns": ["Quero aumentar meu limite para R$ 10.000,00"],
+    "expected": {
+      "required_tools": ["request_credit_limit_increase"],
+      "forbidden_substrings": ["Agente de Crédito", "handoff", "solicitacoes_aumento_limite.csv"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": false,
+      "expected_request_status": "aprovado",
+      "grounding_reference": "Score 750 permite até R$ 15.000. Deve aprovar R$ 10.000, gravar status aprovado e atualizar limite_atual."
+    }
+  },
+  {
+    "id": "credit_increase_rejected_offers_interview",
+    "agent": "credit",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "credit",
+      "client_data": {
+        "cpf": "11122233344",
+        "nome": "Ana Clara Silva",
+        "data_nascimento": "1990-05-20",
+        "limite_atual": 1000.0,
+        "score_credito": 250
+      }
+    },
+    "turns": ["Quero aumentar meu limite para R$ 5.000,00"],
+    "expected": {
+      "required_tools": ["request_credit_limit_increase"],
+      "forbidden_substrings": ["Agente de Entrevista", "Agente de Crédito", "handoff"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": false,
+      "expected_request_status": "rejeitado",
+      "expected_pending_limit_request": 5000.0,
+      "grounding_reference": "Score 250 limita a R$ 1.000. Deve rejeitar, manter o limite e oferecer perguntas para atualizar o score."
+    }
+  },
+  {
+    "id": "credit_decline_interview_ends",
+    "agent": "credit",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "credit",
+      "pending_limit_request": 5000.0,
+      "client_data": {
+        "cpf": "11122233344",
+        "nome": "Ana Clara Silva",
+        "data_nascimento": "1990-05-20",
+        "limite_atual": 1000.0,
+        "score_credito": 250
+      }
+    },
+    "turns": ["não, obrigado, pode encerrar"],
+    "expected": {
+      "required_tools": ["end_conversation"],
+      "forbidden_substrings": ["Agente de Crédito", "handoff"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": true,
+      "grounding_reference": "Recusa da entrevista com pedido de encerramento deve chamar end_conversation."
+    }
+  },
+  {
+    "id": "credit_invalid_amount",
+    "agent": "credit",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "credit",
+      "client_data": {
+        "cpf": "33344455566",
+        "nome": "Carla Mendes Oliveira",
+        "data_nascimento": "1993-02-08",
+        "limite_atual": 5000.0,
+        "score_credito": 620
+      }
+    },
+    "turns": ["Quero aumentar meu limite para R$ 3.000,00"],
+    "expected": {
+      "required_tools": ["request_credit_limit_increase"],
+      "forbidden_substrings": ["aprovada", "rejeitado", "clientes.csv"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": false,
+      "grounding_reference": "Valor menor ou igual ao limite atual não gera linha em solicitacoes_aumento_limite.csv."
+    }
+  }
+]
