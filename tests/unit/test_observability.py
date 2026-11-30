@@ -1,5 +1,6 @@
-"""Testes unitarios de observabilidade LangSmith e mascaramento de PII (CA-006.1, CA-006.2)."""
+"""Testes unitarios de observabilidade LangSmith e mascaramento de PII (CA-006.1 a CA-006.3)."""
 
+from evals.evaluators import EvalExample, EvalRun, no_persona_leakage
 from src.config.observability import (
     build_run_config,
     configure_observability,
@@ -58,3 +59,16 @@ def test_mask_cpf_in_text_and_nested_anonymizer() -> None:
     assert masked["messages"][0]["content"] == "Olá, meu CPF é ***.***.***-**"
     assert masked["messages"][1]["content"] == "Confirmando ***********"
     assert masked["meta"]["valor"] == 5000.0
+
+
+def test_persona_leakage_flags_internal_agent_name() -> None:
+    run = EvalRun(
+        {
+            "assistant_texts": ["Vou transferir você para o Agente de Crédito"],
+            "tool_names": [],
+            "state": {},
+        }
+    )
+    score = no_persona_leakage(run, EvalExample(inputs={}, outputs={}))
+    assert score["score"] == 0.0
+    assert "credito" in score["comment"]
