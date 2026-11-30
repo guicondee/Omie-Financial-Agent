@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import streamlit as st
@@ -77,6 +79,34 @@ def _extract_visible_messages(snapshot: Any) -> list[tuple[str, str]]:
         visible.append(("assistant", interrupt_msg))
 
     return visible
+
+
+def _assistant_texts(snapshot: Any) -> list[str]:
+    return [content for role, content in _extract_visible_messages(snapshot) if role == "assistant"]
+
+
+def _new_assistant_texts(before: Any, after: Any) -> list[str]:
+    """Retorna apenas as falas novas do assistente, ja persistidas no estado."""
+    previous = _assistant_texts(before)
+    current = _assistant_texts(after)
+    if current[: len(previous)] == previous:
+        return current[len(previous) :]
+    return [text for text in current if text not in previous]
+
+
+def _word_chunks(text: str) -> Iterator[str]:
+    words = text.split(" ")
+    for index, word in enumerate(words):
+        yield word if index == len(words) - 1 else f"{word} "
+        time.sleep(0.03)
+
+
+def _stream_assistant_replies(texts: list[str]) -> None:
+    for text in texts:
+        if not text.strip():
+            continue
+        with st.chat_message("assistant"):
+            st.write_stream(_word_chunks(text))
 
 
 def _active_model(settings: Settings, provider: LLMProvider) -> str:
@@ -201,15 +231,16 @@ def main() -> None:
         settings=settings,
     )
 
-    snapshot = graph.get_state(base_config)
-    _render_sidebar(settings, bundle, snapshot, provider)
+    history_snapshot = graph.get_state(base_config)
+    fresh_replies: list[str] = []
+    _render_sidebar(settings, bundle, history_snapshot, provider)
 
     st.title("Banco Ágil — Atendimento Digital")
     st.caption("Consulte seu limite de crédito, solicite aumentos ou verifique cotações de moedas.")
 
     # Inicializa a saudacao automaticamente em novas sessoes
     if thread_id not in st.session_state.initialized_threads and not getattr(
-        snapshot, "values", None
+        history_snapshot, "values", None
     ):
         try:
             init_config = build_run_config(
@@ -221,7 +252,7 @@ def main() -> None:
             )
             graph.invoke(create_initial_state(), config=init_config)
             st.session_state.initialized_threads.add(thread_id)
-            snapshot = graph.get_state(init_config)
+            fresh_replies = _new_assistant_texts(history_snapshot, graph.get_state(init_config))
         except LLMConfigurationError as exc:
             st.error(str(exc))
             return
@@ -230,9 +261,15 @@ def main() -> None:
             st.error("Não foi possível iniciar o atendimento no momento. Tente novamente.")
             return
 
-    for role, content in _extract_visible_messages(snapshot):
+    for role, content in _extract_visible_messages(history_snapshot):
         with st.chat_message(role):
             st.markdown(content)
+
+    if fresh_replies:
+        _stream_assistant_replies(fresh_replies)
+        st.rerun()
+
+    snapshot = history_snapshot
 
     values = getattr(snapshot, "values", None) or {}
     session_ended = bool(values.get("session_ended", False))
@@ -254,11 +291,15 @@ def main() -> None:
             source="streamlit",
             settings=settings,
         )
+        with st.chat_message("user"):
+            st.markdown(prompt)
         try:
             if _has_pending_interrupt(snapshot):
                 graph.invoke(Command(resume=prompt), config=run_config)
             else:
                 graph.invoke({"messages": [HumanMessage(content=prompt)]}, config=run_config)
+            replies = _new_assistant_texts(snapshot, graph.get_state(run_config))
+            _stream_assistant_replies(replies)
             st.rerun()
         except LLMConfigurationError as exc:
             st.error(str(exc))
