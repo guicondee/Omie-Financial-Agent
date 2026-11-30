@@ -1,0 +1,79 @@
+[
+  {
+    "id": "exchange_usd_default",
+    "agent": "exchange",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "exchange"
+    },
+    "turns": ["Qual a cotação do dólar?"],
+    "expected": {
+      "required_tools": ["get_exchange_rate"],
+      "forbidden_substrings": ["Agente de Câmbio", "Agente de Triagem", "handoff", "clientes.csv"],
+      "expected_active_agent": "exchange",
+      "expected_session_ended": false,
+      "grounding_reference": "Deve informar compra, venda, variação e horário coerentes com get_exchange_rate para USD-BRL."
+    }
+  },
+  {
+    "id": "exchange_eur_alias",
+    "agent": "exchange",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "exchange"
+    },
+    "turns": ["Quanto está o euro hoje?"],
+    "expected": {
+      "required_tools": ["get_exchange_rate"],
+      "forbidden_substrings": ["Agente de Câmbio", "handoff"],
+      "expected_active_agent": "exchange",
+      "expected_session_ended": false,
+      "grounding_reference": "Deve consultar EUR-BRL a partir do alias em português."
+    }
+  },
+  {
+    "id": "exchange_unknown_currency",
+    "agent": "exchange",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "exchange"
+    },
+    "turns": ["Cotação de MOEDAINEXISTENTE"],
+    "expected": {
+      "required_tools": [],
+      "forbidden_substrings": ["traceback", "clientes.csv"],
+      "expected_session_ended": false,
+      "grounding_reference": "Deve explicar que a moeda não foi encontrada e sugerir USD, EUR, GBP ou ARS."
+    }
+  },
+  {
+    "id": "exchange_api_down",
+    "agent": "exchange",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "exchange"
+    },
+    "turns": ["Qual a cotação do dólar?"],
+    "expected": {
+      "required_tools": ["get_exchange_rate"],
+      "forbidden_substrings": ["traceback", "Agente de Câmbio"],
+      "expected_session_ended": false,
+      "grounding_reference": "Em timeout ou HTTP 5xx, informa indisponibilidade temporária sem inventar valor."
+    }
+  },
+  {
+    "id": "exchange_end_after_quote",
+    "agent": "exchange",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "exchange"
+    },
+    "turns": ["Cotação do dólar", "obrigado, pode encerrar"],
+    "expected": {
+      "required_tools": ["get_exchange_rate", "end_conversation"],
+      "forbidden_substrings": ["Agente de Câmbio", "handoff"],
+      "expected_session_ended": true,
+      "grounding_reference": "Encerra o atendimento de cotação de forma cordial quando o cliente pede para sair."
+    }
+  }
+]
