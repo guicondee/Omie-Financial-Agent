@@ -7,18 +7,21 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END
 from langgraph.types import Command
+from pydantic import BaseModel, Field
 
 from src.agents.common_tools import assistant_message, build_end_command
 from src.agents.exchange_agent import format_brl
 from src.agents.prompts import BANCO_AGIL_PERSONA_RULES
 from src.agents.state import BankAgentState, ClientProfile
+from src.config.llm import get_llm
 from src.config.logging import get_logger
 from src.config.settings import Settings, get_settings
-from src.domain.exceptions import DataRepositoryError
+from src.domain.exceptions import DataRepositoryError, LLMConfigurationError
 from src.domain.models import ClientRecord
+from src.domain.money import AMOUNT_WITH_SCALE, parse_scaled_amount
 from src.domain.normalizers import normalize_text
 from src.guardrails.models import TurnToolExecution
 from src.guardrails.runner import build_llm_retry, execute_with_output_retry, run_input_guardrails
@@ -69,39 +72,48 @@ _ACCEPT_HINTS = (
     "perfil financeiro",
     "perguntas rapidas",
 )
+_REQUEST_VERBS = (
+    "quero",
+    "solicito",
+    "solicitar",
+    "aument",
+    "registr",
+    "pode ser esse",
+    "pode ser este",
+)
+_QUESTION_CUES = ("posso", "ate", "entao", "entendi", "sera que")
+
+_AMOUNT_INTENT_PROMPT = """
+Você classifica a fala de um cliente do Banco Ágil sobre um valor de limite.
+- solicitar: o cliente quer registrar, pedir ou aumentar o limite para o valor citado.
+- pergunta: o cliente só confirma ou questiona um teto que o atendente já informou, sem pedir a alteração.
+Na dúvida, escolha pergunta.
+""".strip()
+
+
+class CreditAmountIntent(BaseModel):
+    """Distingue pedido de aumento de pergunta sobre o teto já informado."""
+
+    kind: Literal["solicitar", "pergunta"] = Field(
+        description="solicitar grava o pedido. pergunta só esclarece o teto e não altera o limite."
+    )
+
 
 _CPF_RE = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|(?<!\d)\d{11}(?!\d)")
 _DATE_RE = re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b")
-_AMOUNT_RE = re.compile(
-    r"r\$\s*-?\d{1,3}(?:\.\d{3})+(?:,\d{2})?"
-    r"|r\$\s*-?\d+(?:,\d{2})?"
-    r"|(?<!\d)-?\d{1,3}(?:\.\d{3})+(?:,\d{2})?"
-    r"|(?<!\d)-?\d+(?:,\d{2})"
-    r"|(?<!\d)-?\d+"
-)
+_AMOUNT_RE = re.compile(rf"(?:r\$\s*|(?<!\d)){AMOUNT_WITH_SCALE}")
 
 LimitStatus = Literal["aprovado", "rejeitado", "invalid_value", "error"]
-
-
-def _parse_amount_token(token: str) -> float:
-    cleaned = token.lower().replace("r$", "").strip()
-    sign = -1.0 if cleaned.startswith("-") else 1.0
-    raw = cleaned.lstrip("-").strip()
-    if "," in raw:
-        raw = raw.replace(".", "").replace(",", ".")
-    elif re.fullmatch(r"\d{1,3}(\.\d{3})+", raw):
-        raw = raw.replace(".", "")
-    return sign * float(raw)
 
 
 def parse_requested_amount(text: str) -> float | None:
     """Extrai o último valor em reais da mensagem, ignorando CPF e data."""
     stripped = _DATE_RE.sub(" ", _CPF_RE.sub(" ", text or ""))
-    matches = list(_AMOUNT_RE.finditer(stripped))
+    matches = list(_AMOUNT_RE.finditer(normalize_text(stripped)))
     if not matches:
         return None
     try:
-        return round(_parse_amount_token(matches[-1].group(0)), 2)
+        return round(parse_scaled_amount(matches[-1].group(0)), 2)
     except ValueError:
         return None
 
@@ -265,6 +277,77 @@ def _offered_increase(assistant_text: str) -> bool:
     return "pedido de aumento" in normalized or "novo limite" in normalized
 
 
+def _is_explicit_request(normalized: str) -> bool:
+    return any(verb in normalized for verb in _REQUEST_VERBS)
+
+
+def _is_ceiling_question(raw: str, normalized: str) -> bool:
+    if _is_explicit_request(normalized):
+        return False
+    if "?" in raw:
+        return True
+    return any(re.search(rf"\b{re.escape(cue)}\b", normalized) for cue in _QUESTION_CUES)
+
+
+def _llm_amount_intent(user_text: str, previous_assistant: str, llm: Any) -> str | None:
+    try:
+        structured = llm.with_structured_output(CreditAmountIntent)
+        result = structured.invoke(
+            [
+                SystemMessage(content=_AMOUNT_INTENT_PROMPT),
+                HumanMessage(
+                    content=(
+                        f"Última fala do atendente: {previous_assistant or '(nenhuma)'}\n"
+                        f"Fala do cliente: {user_text}"
+                    )
+                ),
+            ]
+        )
+    except LLMConfigurationError:
+        raise
+    except Exception as exc:
+        logger.warning("Falha ao classificar o valor de crédito; usando a regra local: %s", exc)
+        return None
+    if isinstance(result, CreditAmountIntent):
+        return result.kind
+    return None
+
+
+def classify_amount_intent(
+    user_text: str,
+    previous_assistant: str,
+    llm_resolver: Callable[[], Any | None] | None = None,
+) -> str:
+    """Pedido explícito grava. Pergunta sobre o teto não grava. O resto passa pelo LLM."""
+    normalized = normalize_text(user_text)
+    if _is_explicit_request(normalized):
+        return "solicitar"
+    if _is_ceiling_question(user_text, normalized):
+        return "pergunta"
+    llm = llm_resolver() if llm_resolver is not None else None
+    if llm is not None:
+        try:
+            kind = _llm_amount_intent(user_text, previous_assistant, llm)
+        except LLMConfigurationError:
+            kind = None
+        if kind in {"solicitar", "pergunta"}:
+            return kind
+    return "solicitar"
+
+
+def _offered_register_amount(assistant_text: str) -> float | None:
+    if "registre o pedido nesse valor" not in normalize_text(assistant_text):
+        return None
+    return parse_requested_amount(assistant_text)
+
+
+def _ceiling_question_reply(max_limit: float) -> str:
+    return (
+        f"Sim. Com o seu score atual, você pode solicitar até {format_brl(max_limit)}. "
+        "Quer que eu registre o pedido nesse valor?"
+    )
+
+
 def _first_name(client_data: dict[str, Any] | None) -> str:
     name = str((client_data or {}).get("nome", "")).strip()
     return name.split()[0] if name else ""
@@ -287,18 +370,49 @@ def _approved_message(amount: float, *, score: int | None = None) -> str:
     )
 
 
-def _rejected_message(max_limit: float | None, *, score: int | None = None) -> str:
+_INTERVIEW_OFFER = (
+    "Posso fazer algumas perguntas rápidas sobre sua situação financeira agora mesmo "
+    "para recalcular seu score e reavaliar esse limite. Gostaria de prosseguir?"
+)
+
+
+def _table_ceiling(score_repo: ScoreLimitRepository) -> float | None:
+    bands = score_repo.list_bands()
+    if not bands:
+        return None
+    return max(band.limite_maximo for band in bands)
+
+
+def _higher_band_covers(score_repo: ScoreLimitRepository, score: int, requested: float) -> bool:
+    """Uma faixa acima do score atual alcança o valor pedido."""
+    return any(
+        band.score_min > score and band.limite_maximo >= requested
+        for band in score_repo.list_bands()
+    )
+
+
+def _rejected_message(
+    max_limit: float | None,
+    *,
+    score: int | None = None,
+    offer_interview: bool,
+    above_table: bool = False,
+    table_ceiling: float | None = None,
+) -> str:
     prefix = f"Seu score de crédito agora é {score}. " if score is not None else ""
+    if above_table and isinstance(table_ceiling, (int, float)):
+        return (
+            f"{prefix}Seu pedido foi rejeitado. "
+            f"O maior limite desta tabela é {format_brl(table_ceiling)}, "
+            "então esse valor não pode ser aprovado por atualização de score."
+        )
     ceiling = (
         f" O limite máximo para o seu score atual é {format_brl(max_limit)}."
         if isinstance(max_limit, (int, float))
         else ""
     )
-    return (
-        f"{prefix}Seu pedido foi rejeitado.{ceiling} "
-        "Posso fazer algumas perguntas rápidas sobre sua situação financeira agora mesmo "
-        "para recalcular seu score e reavaliar esse limite. Gostaria de prosseguir?"
-    )
+    offer = f" {_INTERVIEW_OFFER}" if offer_interview else ""
+    return f"{prefix}Seu pedido foi rejeitado.{ceiling}{offer}".rstrip()
 
 
 def _tool_execution(name: str, args: dict[str, Any], payload: dict[str, Any], success: bool) -> TurnToolExecution:
@@ -312,6 +426,7 @@ def build_credit_node(
     request_repo: LimitRequestRepository | None = None,
     *,
     settings: Settings | None = None,
+    llm: Any | None = None,
     llm_factory: Callable[[], Any] | None = None,
 ) -> Callable[[BankAgentState], dict[str, Any] | Command[Any]]:
     """Cria o nó de crédito. A decisão de limite é determinística e registrada como tool."""
@@ -320,7 +435,19 @@ def build_credit_node(
     data_dir = clients.csv_path.parent
     scores = score_repo or ScoreLimitRepository(data_dir / "score_limite.csv")
     requests = request_repo or LimitRequestRepository(data_dir / "solicitacoes_aumento_limite.csv")
-    del llm_factory
+
+    def _resolve_llm() -> Any | None:
+        if llm is not None:
+            return llm
+        if llm_factory is not None:
+            try:
+                return llm_factory()
+            except LLMConfigurationError:
+                return None
+        try:
+            return get_llm(settings=cfg)
+        except LLMConfigurationError:
+            return None
 
     def _guarded(
         state: BankAgentState,
@@ -401,10 +528,22 @@ def build_credit_node(
             draft = _approved_message(payload["novo_limite_solicitado"], score=reanalysis_score)
             extra = {"client_data": profile, "pending_limit_request": None, "pending_intent": None}
         elif status == "rejeitado":
-            draft = _rejected_message(payload["limite_maximo_permitido"], score=reanalysis_score)
+            ceiling = _table_ceiling(scores)
+            offer_interview = reanalysis_score is None and _higher_band_covers(
+                scores,
+                client.score_credito,
+                amount,
+            )
+            draft = _rejected_message(
+                payload.get("limite_maximo_permitido"),
+                score=reanalysis_score,
+                offer_interview=offer_interview,
+                above_table=reanalysis_score is None and ceiling is not None and amount > ceiling,
+                table_ceiling=ceiling,
+            )
             extra = {
                 "client_data": profile,
-                "pending_limit_request": payload["novo_limite_solicitado"],
+                "pending_limit_request": amount if offer_interview else None,
                 "pending_intent": None,
             }
         elif status == "invalid_value" and payload.get("detail") == "not_above_current":
@@ -462,6 +601,16 @@ def build_credit_node(
         text = guard.sanitized_text or user_text
         normalized = normalize_text(text)
         amount = parse_requested_amount(text)
+        previous_assistant = _previous_assistant_text(state)
+        offered_amount = _offered_register_amount(previous_assistant)
+
+        if (
+            offered_amount is not None
+            and amount is None
+            and _is_short_confirmation(normalized)
+            and not _wants_end(normalized)
+        ):
+            return _reply_increase(state, cpf, offered_amount)
 
         if _wants_end(normalized) and not _wants_increase(normalized):
             farewell = (
@@ -514,8 +663,35 @@ def build_credit_node(
             amount is None
             and pending_amount is None
             and _is_short_confirmation(normalized)
-            and _offered_increase(_previous_assistant_text(state))
+            and _offered_increase(previous_assistant)
         )
+        intent = "solicitar"
+        if amount is not None and amount > 0:
+            intent = classify_amount_intent(text, previous_assistant, _resolve_llm)
+
+        if intent == "pergunta":
+            try:
+                current = check_credit_limit(cpf, clients)
+            except DataRepositoryError:
+                logger.error("Falha ao ler o limite antes de responder a pergunta.")
+                return _guarded(
+                    state,
+                    "Não foi possível concluir a operação no momento por uma instabilidade interna. "
+                    "Podemos tentar de novo ou encerrar o atendimento.",
+                    [],
+                    {},
+                )
+            client = current["client"]
+            try:
+                ceiling = scores.get_max_limit_for_score(client.score_credito)
+            except DataRepositoryError:
+                ceiling = client.limite_atual
+            return _guarded(
+                state,
+                _ceiling_question_reply(ceiling),
+                [_tool_execution("check_credit_limit", {}, current, True)],
+                {"client_data": _profile(client), "pending_limit_request": None, "pending_intent": None},
+            )
 
         if amount is not None and (amount <= 0 or _wants_increase(normalized) or not _wants_query(normalized)):
             return _reply_increase(state, cpf, amount)

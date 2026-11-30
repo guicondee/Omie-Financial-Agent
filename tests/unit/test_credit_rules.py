@@ -2,7 +2,12 @@
 
 from pathlib import Path
 
-from src.agents.credit_agent import parse_requested_amount, request_credit_limit_increase
+from src.agents.credit_agent import (
+    CreditAmountIntent,
+    classify_amount_intent,
+    parse_requested_amount,
+    request_credit_limit_increase,
+)
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
 from src.repositories.score_limit_repo import ScoreLimitRepository
@@ -40,6 +45,45 @@ def test_parse_requested_amount_ignores_cpf_and_reads_brl() -> None:
     assert parse_requested_amount("CPF 111.222.333-44, pode ser 5000") == 5000.0
     assert parse_requested_amount("quero -500") == -500.0
     assert parse_requested_amount("qual é o meu limite atual?") is None
+
+
+def test_parse_requested_amount_reads_spoken_scales() -> None:
+    assert parse_requested_amount("quero 10 mil") == 10000.0
+    assert parse_requested_amount("10mil") == 10000.0
+    assert parse_requested_amount("pode ser R$ 10 mil") == 10000.0
+    assert parse_requested_amount("2,5 mil") == 2500.0
+    assert parse_requested_amount("1 milhão") == 1_000_000.0
+    assert parse_requested_amount("10k") == 10000.0
+    assert parse_requested_amount("10.000") == 10000.0
+
+
+def test_ceiling_question_does_not_count_as_request() -> None:
+    def _forbidden() -> None:
+        raise AssertionError("o modelo não entra em pedido explícito nem em pergunta clara")
+
+    question = "entendi, posso escolher até 7 mil então?"
+    assert classify_amount_intent(question, "O limite máximo é R$ 7.000,00.", _forbidden) == "pergunta"
+    assert classify_amount_intent("quero 7 mil", "", _forbidden) == "solicitar"
+
+
+def test_ambiguous_amount_uses_llm_and_falls_back() -> None:
+    class _Ask:
+        def with_structured_output(self, schema: object) -> "_Ask":
+            return self
+
+        def invoke(self, messages: object) -> CreditAmountIntent:
+            return CreditAmountIntent(kind="pergunta")
+
+    assert classify_amount_intent("7 mil fica bom", "O teto é R$ 7.000,00.", lambda: _Ask()) == "pergunta"
+
+    class _Down:
+        def with_structured_output(self, schema: object) -> "_Down":
+            return self
+
+        def invoke(self, messages: object) -> CreditAmountIntent:
+            raise RuntimeError("sem rede")
+
+    assert classify_amount_intent("7 mil fica bom", "", lambda: _Down()) == "solicitar"
 
 
 def test_increase_approved_updates_client_and_request(tmp_path: Path) -> None:

@@ -206,3 +206,90 @@ def test_credit_reanalyzes_pending_request_after_interview(tmp_path: Path) -> No
     assert [item.status_pedido for item in stored] == ["rejeitado", "aprovado"]
     assert "aprovada" in _last_ai(graph, config).lower()
     assert "780" in _last_ai(graph, config)
+
+
+def test_credit_above_table_ceiling_does_not_offer_interview(tmp_path: Path) -> None:
+    row = "33344455566,Carla Mendes Oliveira,1993-02-08,5000.00,620"
+    graph, config, repo = _graph(tmp_path, row)
+    _open(graph, config, row, "quero 40 mil")
+    reply = _last_ai(graph, config).lower()
+    assert "rejeitado" in reply
+    assert "30.000,00" in reply
+    assert "perguntas" not in reply
+    assert graph.get_state(config).values["pending_limit_request"] is None
+    stored = LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv").list_all()
+    assert stored[0].status_pedido == "rejeitado"
+    assert repo.find_by_cpf("33344455566").limite_atual == 5000.0  # type: ignore[union-attr]
+
+
+def test_credit_reanalysis_rejection_does_not_offer_interview(tmp_path: Path) -> None:
+    row = "11122233344,Ana Clara Silva,1990-05-20,1000.00,250"
+
+    def interview_node(state: dict[str, Any]) -> Command[Any]:
+        cpf = state["client_data"]["cpf"]
+        updated = ClientRepository(tmp_path / "clientes.csv").update_score(cpf, 400)
+        return Command(
+            goto="credit",
+            update={
+                "active_agent": "credit",
+                "pending_intent": REANALYZE_INTENT,
+                "pending_limit_request": state.get("pending_limit_request"),
+                "client_data": {
+                    "cpf": updated.cpf,
+                    "nome": updated.nome,
+                    "data_nascimento": updated.data_nascimento,
+                    "limite_atual": updated.limite_atual,
+                    "score_credito": updated.score_credito,
+                },
+            },
+        )
+
+    graph, config, repo = _graph(tmp_path, row, interview_node=interview_node)
+    _open(graph, config, row, "Quero aumentar meu limite para R$ 5.000,00")
+    graph.invoke({"messages": [HumanMessage(content="sim, vamos fazer")]}, config=config)
+    reply = _last_ai(graph, config).lower()
+    assert "rejeitado" in reply
+    assert "400" in _last_ai(graph, config)
+    assert "3.000,00" in reply
+    assert "perguntas" not in reply
+    assert graph.get_state(config).values["pending_limit_request"] is None
+    stored = LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv").list_all()
+    assert [item.status_pedido for item in stored] == ["rejeitado", "rejeitado"]
+    assert repo.find_by_cpf("11122233344").limite_atual == 1000.0  # type: ignore[union-attr]
+    assert repo.find_by_cpf("11122233344").score_credito == 400  # type: ignore[union-attr]
+
+
+def test_ceiling_question_does_not_increase_until_confirmation(tmp_path: Path) -> None:
+    row = "22233344455,Bruno Henrique Costa,1985-11-12,2500.00,555"
+    graph, config, repo = _graph(tmp_path, row)
+    _open(graph, config, row, "quero aumentar meu limite para 20 mil")
+    assert "7.000,00" in _last_ai(graph, config)
+
+    graph.invoke(
+        {"messages": [HumanMessage(content="entendi, posso escolher até 7 mil então?")]},
+        config=config,
+    )
+    reply = _last_ai(graph, config).lower()
+    assert "7.000,00" in reply
+    assert "registre o pedido" in reply
+    assert "aprovada" not in reply
+    stored = LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv").list_all()
+    assert [item.status_pedido for item in stored] == ["rejeitado"]
+    assert repo.find_by_cpf("22233344455").limite_atual == 2500.0  # type: ignore[union-attr]
+
+    graph.invoke({"messages": [HumanMessage(content="sim")]}, config=config)
+    assert "aprovada" in _last_ai(graph, config).lower()
+    assert repo.find_by_cpf("22233344455").limite_atual == 7000.0  # type: ignore[union-attr]
+    stored = LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv").list_all()
+    assert [item.status_pedido for item in stored] == ["rejeitado", "aprovado"]
+
+
+def test_explicit_seven_thousand_request_is_approved(tmp_path: Path) -> None:
+    row = "22233344455,Bruno Henrique Costa,1985-11-12,2500.00,555"
+    graph, config, repo = _graph(tmp_path, row)
+    _open(graph, config, row, "quero 7 mil")
+    assert "aprovada" in _last_ai(graph, config).lower()
+    assert repo.find_by_cpf("22233344455").limite_atual == 7000.0  # type: ignore[union-attr]
+    stored = LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv").list_all()
+    assert stored[-1].status_pedido == "aprovado"
+    assert stored[-1].novo_limite_solicitado == 7000.0
