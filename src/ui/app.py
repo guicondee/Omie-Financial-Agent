@@ -143,7 +143,7 @@ def _render_sidebar(
 
         col1, col2 = st.columns(2)
         with col1:
-            if st.button("Novo Atendimento", use_container_width=True):
+            if st.button("Iniciar Novo Atendimento", use_container_width=True):
                 st.session_state.thread_id = str(uuid.uuid4())
                 st.session_state.initialized_threads.discard(st.session_state.thread_id)
                 st.rerun()
@@ -182,6 +182,10 @@ def _render_sidebar(
             f"- **Breakpoint:** `{'Pausado (interrupt)' if _has_pending_interrupt(snapshot) else 'Livre'}`"
         )
         st.markdown(f"- **Sessão encerrada:** `{'Sim' if values.get('session_ended') else 'Não'}`")
+        if values.get("end_reason"):
+            st.markdown(f"- **Motivo do encerramento:** `{values.get('end_reason')}`")
+        if values.get("pending_limit_request") is not None:
+            st.markdown(f"- **Pedido de limite pendente:** `R$ {values.get('pending_limit_request')}`")
 
         client_data = values.get("client_data")
         if isinstance(client_data, dict):
@@ -284,7 +288,10 @@ def main() -> None:
     session_ended = bool(values.get("session_ended", False))
 
     if session_ended:
-        st.info("Este atendimento foi encerrado. Clique em **Novo Atendimento** na barra lateral para começar novamente.")
+        st.info(
+            "Este atendimento foi encerrado. Clique em **Iniciar Novo Atendimento** "
+            "na barra lateral para começar novamente."
+        )
 
     prompt = st.chat_input(
         "Digite sua mensagem para o Banco Ágil...",
