@@ -1,11 +1,20 @@
 """Interface Streamlit do Banco Agil (chat principal + sidebar de inspecao)."""
 
+# A raiz entra no path antes dos imports de src para o `streamlit run src/ui/app.py`.
+# ruff: noqa: E402
+
 from __future__ import annotations
 
+import sys
 import time
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 import streamlit as st
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
