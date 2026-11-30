@@ -51,7 +51,7 @@ class LimitRequestRepository:
         record = LimitIncreaseRequest(
             cpf_cliente=normalize_cpf(cpf_cliente),
             data_hora_solicitacao=timestamp_iso
-            or datetime.now(UTC).astimezone().isoformat(timespec="seconds"),
+            or datetime.now(UTC).astimezone().isoformat(timespec="microseconds"),
             limite_atual=round(float(limite_atual), 2),
             novo_limite_solicitado=round(float(novo_limite_solicitado), 2),
             status_pedido="pendente",
@@ -72,24 +72,22 @@ class LimitRequestRepository:
     ) -> LimitIncreaseRequest:
         normalized_cpf = normalize_cpf(cpf_cliente)
         requests = self.list_all()
-        updated: LimitIncreaseRequest | None = None
-        new_requests: list[LimitIncreaseRequest] = []
-
-        for item in requests:
+        match_index: int | None = None
+        for index, item in enumerate(requests):
             if (
                 item.cpf_cliente == normalized_cpf
                 and item.data_hora_solicitacao == data_hora_solicitacao
-                and updated is None
             ):
-                updated = item.model_copy(update={"status_pedido": new_status})
-                new_requests.append(updated)
-            else:
-                new_requests.append(item)
+                match_index = index
 
-        if updated is None:
+        if match_index is None:
             raise DataRepositoryError(
                 "Solicitacao de aumento de limite nao encontrada para atualizacao de status."
             )
+
+        updated = requests[match_index].model_copy(update={"status_pedido": new_status})
+        new_requests = list(requests)
+        new_requests[match_index] = updated
 
         write_csv_rows_atomic(
             self.csv_path,
