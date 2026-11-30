@@ -20,6 +20,7 @@ from src.config.logging import get_logger
 from src.config.settings import Settings, get_settings
 from src.domain.exceptions import DataRepositoryError
 from src.domain.models import ClientRecord, CreditInterviewData
+from src.domain.money import AMOUNT_WITH_SCALE, parse_scaled_amount
 from src.domain.normalizers import normalize_text
 from src.domain.scoring import calculate_credit_score, normalize_debts, normalize_employment
 from src.guardrails.models import TurnToolExecution
@@ -54,7 +55,7 @@ _FIELD_ORDER = (
 )
 _END_HINTS = ("encerrar", "pode sair", "quero sair", "tchau", "desisto", "pode encerrar")
 _CANCEL_HINTS = ("cancela", "deixa pra la", "voltar ao limite", "nao quero responder")
-_NUMBER_RE = re.compile(r"-?\d{1,3}(?:\.\d{3})+|-?\d+(?:,\d+)?")
+_MONEY_RE = re.compile(AMOUNT_WITH_SCALE)
 _WORD_NUMBERS = {
     "nenhum": 0,
     "zero": 0,
@@ -104,10 +105,6 @@ def _parse_number_token(token: str) -> float:
     return sign * float(raw)
 
 
-def _find_numbers(text: str) -> list[float]:
-    return [_parse_number_token(match.group(0)) for match in _NUMBER_RE.finditer(text)]
-
-
 def _asked_fields(assistant_text: str) -> list[str]:
     normalized = normalize_text(assistant_text)
     asked: list[str] = []
@@ -124,25 +121,41 @@ def _asked_fields(assistant_text: str) -> list[str]:
     return asked
 
 
-def _labeled_amount(text: str, labels: str) -> float | None:
-    match = re.search(rf"(?:{labels}).{{0,30}}?(-?\d[\d.]*)", text)
-    if match is None:
+def _amount_from_match(match: re.Match[str]) -> float | None:
+    token = match.group("amount")
+    scale = match.group("scale")
+    if scale:
+        token = f"{token} {scale}"
+    try:
+        return parse_scaled_amount(token)
+    except ValueError:
         return None
-    return _parse_number_token(match.group(1))
 
 
-def _labeled_dependents(text: str) -> int | None:
+def _scaled_span(match: re.Match[str]) -> tuple[int, int]:
+    end = match.end("scale") if match.group("scale") else match.end("amount")
+    return match.start("amount"), end
+
+
+def _labeled_amount(text: str, labels: str) -> tuple[float | None, tuple[int, int] | None]:
+    match = re.search(rf"(?:{labels}).{{0,40}}?{AMOUNT_WITH_SCALE}", text)
+    if match is None:
+        return None, None
+    return _amount_from_match(match), _scaled_span(match)
+
+
+def _labeled_dependents(text: str) -> tuple[int | None, tuple[int, int] | None]:
     pattern = (
         r"(nenhum|zero|um|uma|dois|duas|tres|quatro|cinco|-?\d+)\s*(?:dependente|filho)"
         r"|(?:dependente|filho)s?.{0,15}?(nenhum|zero|um|uma|dois|duas|tres|quatro|cinco|-?\d+)"
     )
     match = re.search(pattern, text)
     if match is None:
-        return None
-    token = match.group(1) or match.group(2)
-    if token in _WORD_NUMBERS:
-        return _WORD_NUMBERS[token]
-    return int(_parse_number_token(token))
+        return None, None
+    group = 1 if match.group(1) is not None else 2
+    token = match.group(group)
+    value = _WORD_NUMBERS[token] if token in _WORD_NUMBERS else int(_parse_number_token(token))
+    return value, match.span(group)
 
 
 def absorb_interview_answer(answers: InterviewAnswers, text: str, asked: list[str]) -> str | None:
@@ -150,9 +163,9 @@ def absorb_interview_answer(answers: InterviewAnswers, text: str, asked: list[st
     normalized = normalize_text(text)
     invalid: str | None = None
 
-    income = _labeled_amount(normalized, "renda|salario|ganho|recebo")
-    expenses = _labeled_amount(normalized, "despesa|gasto")
-    dependents = _labeled_dependents(normalized)
+    income, income_span = _labeled_amount(normalized, "renda|salario|ganho|recebo")
+    expenses, expense_span = _labeled_amount(normalized, "despesa|gasto")
+    dependents, dependent_span = _labeled_dependents(normalized)
     employment = normalize_employment(normalized)
     mentions_debt = "divida" in normalized
     short_yes_no = re.sub(r"[^a-z\s]", "", normalized).strip() in {
@@ -186,20 +199,40 @@ def absorb_interview_answer(answers: InterviewAnswers, text: str, asked: list[st
     if debts is not None:
         answers.tem_dividas = debts
 
-    unlabeled = [] if any(value is not None for value in (income, expenses, dependents)) else _find_numbers(normalized)
+    consumed = [span for span in (income_span, expense_span, dependent_span) if span is not None]
+    unlabeled = [
+        match
+        for match in _MONEY_RE.finditer(normalized)
+        if not any(match.start() < end and match.end() > start for start, end in consumed)
+    ]
     numeric_fields = [
         field
         for field in asked
         if field in {"renda_mensal", "despesas_fixas", "num_dependentes"} and getattr(answers, field) is None
     ]
-    for field, number in zip(numeric_fields, unlabeled, strict=False):
-        if number < 0:
-            invalid = field
-            continue
-        if field == "num_dependentes":
-            answers.num_dependentes = int(number)
-        else:
-            setattr(answers, field, float(number))
+    cursor = 0
+    for field in numeric_fields:
+        while cursor < len(unlabeled):
+            match = unlabeled[cursor]
+            cursor += 1
+            has_scale = match.group("scale") is not None
+            if field == "num_dependentes" and has_scale:
+                continue
+            if field == "num_dependentes":
+                number = _parse_number_token(match.group("amount"))
+            else:
+                token = match.group("amount")
+                if has_scale:
+                    token = f"{token} {match.group('scale')}"
+                number = parse_scaled_amount(token)
+            if number < 0:
+                invalid = field
+                break
+            if field == "num_dependentes":
+                answers.num_dependentes = int(number)
+            else:
+                setattr(answers, field, float(number))
+            break
 
     if (
         "tipo_emprego" in asked
