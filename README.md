@@ -15,8 +15,8 @@ Um `StateGraph` do LangGraph conduz a conversa. A triagem interpreta a frase com
 ```mermaid
 flowchart TD
     start[Cliente] --> triage[Triagem]
-    triage -->|autenticado| credit[Credito]
-    triage -->|cotacao| exchange[Cambio]
+    triage -->|autenticado e limite| credit[Credito]
+    triage -->|autenticado e cotacao| exchange[Cambio]
     credit -->|rejeitado e aceita| interview[Entrevista]
     interview -->|score novo| credit
     credit -->|cotacao| exchange
