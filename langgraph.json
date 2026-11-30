@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "banco_agil": "./src/agents/graph.py:graph"
+  },
+  "env": ".env"
+}
