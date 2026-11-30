@@ -14,6 +14,7 @@ from src.agents.graph import build_bank_graph
 from src.agents.state import create_initial_state
 from src.agents.triage_agent import TriageExtraction, extract_triage_fallback
 from src.domain.exceptions import DataRepositoryError
+from src.domain.models import ExchangeQuote
 from src.repositories.client_repo import ClientRepository
 
 
@@ -27,6 +28,21 @@ class _FakeStructuredRunnable:
         # Extrai a linha "Mensagem do cliente: ..."
         user_msg = str(messages[-1].content).split("Mensagem do cliente:", 1)[-1].strip()
         return extract_triage_fallback(user_msg)
+
+
+class _StubExchangeService:
+    def get_quote(self, currency: str = "USD") -> ExchangeQuote:
+        return ExchangeQuote(
+            code="USD",
+            codein="BRL",
+            name="Dólar Americano/Real Brasileiro",
+            bid=5.82,
+            ask=5.84,
+            pct_change=0.15,
+            high=5.90,
+            low=5.70,
+            updated_at="2026-11-29 18:00:00",
+        )
 
 
 class _FakeTriageLLM:
@@ -55,6 +71,7 @@ def _build_test_graph(tmp_path: Path, llm_mode: str = "normal") -> tuple[Any, di
         checkpointer=checkpointer,
         llm=_FakeTriageLLM(mode=llm_mode),  # type: ignore[arg-type]
         client_repo=repo,
+        exchange_service=_StubExchangeService(),  # type: ignore[arg-type]
     )
     config = {"configurable": {"thread_id": "test-triage-thread"}}
     return graph, config
@@ -178,7 +195,9 @@ def test_triage_anticipated_intent_hands_off_same_turn(tmp_path: Path) -> None:
     assert snap.values["authenticated"] is True
     assert snap.values["active_agent"] == "exchange"
     assert snap.values["pending_intent"] is None
-    assert "câmbio" in _last_ai_text(graph, config).lower()
+    reply = _last_ai_text(graph, config).lower()
+    assert "dólar" in reply or "dolar" in reply
+    assert "agente de" not in reply
 
 
 def test_triage_invalid_format_does_not_burn_attempt(tmp_path: Path) -> None:
@@ -234,6 +253,7 @@ def test_triage_csv_error_does_not_burn_attempt(
         checkpointer=InMemorySaver(),
         llm=_FakeTriageLLM(),  # type: ignore[arg-type]
         client_repo=repo,
+        exchange_service=_StubExchangeService(),  # type: ignore[arg-type]
     )
     config = {"configurable": {"thread_id": "test-triage-io-error"}}
 

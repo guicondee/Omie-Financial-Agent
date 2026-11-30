@@ -12,11 +12,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
+from src.agents.credit_agent import build_credit_node
+from src.agents.exchange_agent import build_exchange_node
 from src.agents.state import AgentName, BankAgentState
 from src.agents.triage_agent import build_triage_nodes
 from src.config.logging import get_logger
 from src.config.settings import LLMProvider, Settings, get_settings
 from src.repositories.client_repo import ClientRepository
+from src.services.exchange_service import ExchangeService
 
 logger = get_logger(__name__)
 
@@ -68,6 +71,7 @@ def build_bank_graph(
     llm_provider: LLMProvider | None = None,
     settings: Settings | None = None,
     client_repo: ClientRepository | None = None,
+    exchange_service: ExchangeService | None = None,
     triage_node: NodeFn | None = None,
     triage_wait_node: NodeFn | None = None,
     exchange_node: NodeFn | None = None,
@@ -87,8 +91,14 @@ def build_bank_graph(
 
     builder.add_node("triage", triage_node or default_triage)
     builder.add_node("triage_wait", triage_wait_node or default_triage_wait)
-    builder.add_node("exchange", exchange_node or _make_placeholder_node("câmbio"))
-    builder.add_node("credit", credit_node or _make_placeholder_node("crédito"))
+    builder.add_node(
+        "exchange",
+        exchange_node or build_exchange_node(service=exchange_service),
+    )
+    builder.add_node(
+        "credit",
+        credit_node or build_credit_node(client_repo=client_repo, settings=cfg),
+    )
     builder.add_node("interview", interview_node or _make_placeholder_node("entrevista financeira"))
 
     builder.add_conditional_edges(
@@ -104,3 +114,8 @@ def build_bank_graph(
     )
 
     return builder.compile(checkpointer=checkpointer)
+
+
+# Grafo sem checkpointer para o LangGraph Studio (`langgraph dev`).
+# O Streamlit compila outra instância com PostgresSaver.
+graph = build_bank_graph()
