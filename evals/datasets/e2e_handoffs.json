@@ -1,0 +1,41 @@
+[
+  {
+    "id": "e2e_reject_interview_reapprove",
+    "agent": "e2e",
+    "initial_state": {},
+    "turns": [
+      "111.222.333-44",
+      "20/05/1990",
+      "Quero aumentar meu limite para R$ 5.000,00",
+      "sim, vamos fazer",
+      "Minha renda mensal é 10000, trabalho com CLT, despesas fixas de 1999, nenhum dependente e não tenho dívidas."
+    ],
+    "expected": {
+      "required_tools": ["request_credit_limit_increase", "submit_credit_interview"],
+      "forbidden_substrings": ["Agente de Triagem", "Agente de Crédito", "Agente de Entrevista", "handoff"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": false,
+      "expected_score": 650,
+      "expected_limit": 5000.0,
+      "grounding_reference": "Ana autentica, o pedido de R$ 5.000 é rejeitado no score 250, a entrevista sobe o score para 650 e o crédito aprova o mesmo pedido."
+    }
+  },
+  {
+    "id": "e2e_triage_to_exchange_end",
+    "agent": "e2e",
+    "initial_state": {},
+    "turns": [
+      "222.333.444-55",
+      "12/11/1985",
+      "Quero a cotação do dólar",
+      "obrigado, pode encerrar"
+    ],
+    "expected": {
+      "required_tools": ["get_exchange_rate", "end_conversation"],
+      "forbidden_substrings": ["Agente de Triagem", "Agente de Câmbio", "handoff"],
+      "expected_session_ended": true,
+      "expected_end_reason": "exchange_completed",
+      "grounding_reference": "Autenticação, cotação e encerramento sem citar a troca interna de atendimento."
+    }
+  }
+]

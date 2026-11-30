@@ -6,7 +6,6 @@ from collections.abc import Callable
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -14,6 +13,7 @@ from langgraph.types import Command
 
 from src.agents.credit_agent import build_credit_node
 from src.agents.exchange_agent import build_exchange_node
+from src.agents.interview_agent import build_interview_node
 from src.agents.state import AgentName, BankAgentState
 from src.agents.triage_agent import build_triage_nodes
 from src.config.logging import get_logger
@@ -43,25 +43,6 @@ def route_entry(state: BankAgentState) -> str:
     if target in {"triage", "credit", "interview", "exchange"}:
         return target
     return "triage"
-
-
-def _make_placeholder_node(agent_label: str) -> NodeFn:
-    def _node(state: BankAgentState) -> dict[str, Any]:
-        client_name = (state.get("client_data") or {}).get("nome", "")
-        first_name = client_name.split()[0] if client_name else ""
-        greeting = f"{first_name}, sua" if first_name else "Sua"
-        return {
-            "messages": [
-                AIMessage(
-                    content=(
-                        f"{greeting} solicitação de {agent_label} foi recebida no Banco Ágil! "
-                        "Esse módulo será ativado nos próximos passos da implementação."
-                    )
-                )
-            ]
-        }
-
-    return _node
 
 
 def build_bank_graph(
@@ -99,7 +80,10 @@ def build_bank_graph(
         "credit",
         credit_node or build_credit_node(client_repo=client_repo, settings=cfg),
     )
-    builder.add_node("interview", interview_node or _make_placeholder_node("entrevista financeira"))
+    builder.add_node(
+        "interview",
+        interview_node or build_interview_node(client_repo=client_repo, settings=cfg),
+    )
 
     builder.add_conditional_edges(
         START,

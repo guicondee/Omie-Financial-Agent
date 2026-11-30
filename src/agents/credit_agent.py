@@ -433,11 +433,17 @@ def build_credit_node(
         client_data = state.get("client_data") or {}
         cpf = str(client_data.get("cpf", ""))
         pending_amount = state.get("pending_limit_request")
-        if state.get("pending_intent") == REANALYZE_INTENT and pending_amount is not None and cpf:
-            fresh = clients.find_by_cpf(cpf)
-            score_now = fresh.score_credito if fresh is not None else None
-            logger.info("Reanalise automatica do pedido de limite apos entrevista.")
-            return _reply_increase(state, cpf, float(pending_amount), reanalysis_score=score_now)
+        if state.get("pending_intent") == REANALYZE_INTENT and cpf:
+            if pending_amount is not None:
+                fresh = clients.find_by_cpf(cpf)
+                score_now = fresh.score_credito if fresh is not None else None
+                logger.info("Reanalise automatica do pedido de limite apos entrevista.")
+                return _reply_increase(state, cpf, float(pending_amount), reanalysis_score=score_now)
+            logger.info("Entrevista concluida sem pedido de limite pendente.")
+            reply = _reply_limit(state, cpf)
+            if isinstance(reply, dict):
+                reply["pending_intent"] = None
+            return reply
 
         user_text = _last_human_text(state)
         guard = run_input_guardrails("credit", user_text or "limite", state)
