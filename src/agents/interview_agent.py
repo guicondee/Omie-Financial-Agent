@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END
 from langgraph.types import Command
 
-from src.agents.common_tools import build_end_command
+from src.agents.common_tools import assistant_message, build_end_command
 from src.agents.credit_agent import REANALYZE_INTENT
 from src.agents.prompts import BANCO_AGIL_PERSONA_RULES
 from src.agents.state import BankAgentState, ClientProfile
@@ -23,7 +23,7 @@ from src.domain.models import ClientRecord, CreditInterviewData
 from src.domain.normalizers import normalize_text
 from src.domain.scoring import calculate_credit_score, normalize_debts, normalize_employment
 from src.guardrails.models import TurnToolExecution
-from src.guardrails.runner import execute_with_output_retry, run_input_guardrails
+from src.guardrails.runner import build_llm_retry, execute_with_output_retry, run_input_guardrails
 from src.repositories.client_repo import ClientRepository
 
 logger = get_logger(__name__)
@@ -284,6 +284,7 @@ def build_interview_node(
             initial_response=draft,
             state=state,
             turn_tool_calls=tools,
+            retry_fn=build_llm_retry(),
         )
         return final_text
 
@@ -389,7 +390,7 @@ def build_interview_node(
                 "client_data": _profile(updated),
                 "pending_intent": REANALYZE_INTENT if pending_amount is not None else None,
                 "pending_limit_request": pending_amount,
-                "messages": [AIMessage(content=final_text)],
+                "messages": [assistant_message(final_text, ["submit_credit_interview"])],
             },
         )
 

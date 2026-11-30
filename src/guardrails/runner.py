@@ -96,3 +96,18 @@ def execute_with_output_retry(
         or "Desculpe, tive um imprevisto ao processar sua solicitação. Como posso ajudar você?"
     )
     return fallback_message, first_check
+
+
+def build_llm_retry() -> Callable[[str], tuple[str, list[TurnToolExecution]]]:
+    """Uma reescrita via factory de LLM. So e chamada quando a saida do turno viola uma regra."""
+
+    def _retry(correction_prompt: str) -> tuple[str, list[TurnToolExecution]]:
+        from src.config.llm import get_llm
+
+        message = get_llm().invoke(correction_prompt)
+        content = getattr(message, "content", "")
+        if not isinstance(content, str):
+            content = str(content)
+        return content.strip(), []
+
+    return _retry

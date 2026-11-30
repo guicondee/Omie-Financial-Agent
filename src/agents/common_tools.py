@@ -24,12 +24,20 @@ def end_conversation(reason: str = "user_requested") -> str:
     )
 
 
+def assistant_message(content: str, tool_names: list[str] | None = None) -> AIMessage:
+    """Mensagem ao cliente com o nome das tools usadas, para os evals lerem o turno."""
+    metadata: dict[str, Any] = {}
+    if tool_names:
+        metadata["tool_names"] = list(tool_names)
+    return AIMessage(content=content, response_metadata=metadata)
+
+
 def build_end_command(farewell_message: str, reason: str = "user_requested") -> Command[Any]:
     """Cria Command padronizado para encerrar o grafo com mensagem de despedida."""
     return Command(
         goto=END,
         update={
-            "messages": [AIMessage(content=farewell_message)],
+            "messages": [assistant_message(farewell_message, ["end_conversation"])],
             "session_ended": True,
             "end_reason": reason,
         },

@@ -20,7 +20,7 @@ from src.config.logging import get_logger
 from src.config.settings import LLMProvider, Settings, get_settings
 from src.domain.exceptions import DataRepositoryError, InvalidInputError, LLMConfigurationError
 from src.domain.normalizers import normalize_birth_date, normalize_cpf, normalize_text
-from src.guardrails.runner import execute_with_output_retry, run_input_guardrails
+from src.guardrails.runner import build_llm_retry, execute_with_output_retry, run_input_guardrails
 from src.repositories.client_repo import ClientRepository
 
 logger = get_logger(__name__)
@@ -149,7 +149,7 @@ def _safe_triage_reply(text: str, state: BankAgentState) -> str:
         agent_name="triage",
         initial_response=text,
         state=state,
-        retry_fn=None,
+        retry_fn=build_llm_retry(),
     )
     return final_text
 

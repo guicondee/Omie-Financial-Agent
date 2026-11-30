@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END
 from langgraph.types import Command
 
-from src.agents.common_tools import build_end_command
+from src.agents.common_tools import assistant_message, build_end_command
 from src.agents.prompts import BANCO_AGIL_PERSONA_RULES
 from src.agents.state import BankAgentState
 from src.config.logging import get_logger
@@ -18,7 +18,7 @@ from src.domain.exceptions import ExchangeAPIUnavailableError, UnsupportedCurren
 from src.domain.models import ExchangeQuote
 from src.domain.normalizers import normalize_text
 from src.guardrails.models import TurnToolExecution
-from src.guardrails.runner import execute_with_output_retry, run_input_guardrails
+from src.guardrails.runner import build_llm_retry, execute_with_output_retry, run_input_guardrails
 from src.services.exchange_service import ExchangeService, find_currency_in_text
 
 logger = get_logger(__name__)
@@ -197,9 +197,10 @@ def build_exchange_node(
             initial_response=draft,
             state=state,
             turn_tool_calls=[tool_execution],
+            retry_fn=build_llm_retry(),
         )
         return {
-            "messages": [AIMessage(content=final_text)],
+            "messages": [assistant_message(final_text, [tool_execution.tool_name])],
             "active_agent": "exchange",
         }
 

@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END
 from langgraph.types import Command
 
-from src.agents.common_tools import build_end_command
+from src.agents.common_tools import assistant_message, build_end_command
 from src.agents.exchange_agent import format_brl
 from src.agents.prompts import BANCO_AGIL_PERSONA_RULES
 from src.agents.state import BankAgentState, ClientProfile
@@ -21,7 +21,7 @@ from src.domain.exceptions import DataRepositoryError
 from src.domain.models import ClientRecord
 from src.domain.normalizers import normalize_text
 from src.guardrails.models import TurnToolExecution
-from src.guardrails.runner import execute_with_output_retry, run_input_guardrails
+from src.guardrails.runner import build_llm_retry, execute_with_output_retry, run_input_guardrails
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
 from src.repositories.score_limit_repo import ScoreLimitRepository
@@ -333,9 +333,10 @@ def build_credit_node(
             initial_response=draft,
             state=state,
             turn_tool_calls=tools,
+            retry_fn=build_llm_retry(),
         )
         merged: dict[str, Any] = {"active_agent": "credit", **updates}
-        merged["messages"] = [AIMessage(content=final_text)]
+        merged["messages"] = [assistant_message(final_text, [tool.tool_name for tool in tools])]
         return merged
 
     def _reply_limit(state: BankAgentState, cpf: str) -> dict[str, Any] | Command[Any]:
@@ -487,6 +488,7 @@ def build_credit_node(
                 agent_name="credit",
                 initial_response=draft,
                 state=state,
+                retry_fn=build_llm_retry(),
                 turn_tool_calls=[],
             )
             logger.info("Handoff implicito: credit -> interview")
