@@ -54,6 +54,9 @@ def get_llm(
             model=model or cfg.deepseek_model,
             api_key=cfg.deepseek_api_key,
             temperature=selected_temp,
+            # O flash entra em thinking mode e rejeita tool_choice nomeado,
+            # usado por with_structured_output na Triagem.
+            extra_body={"thinking": {"type": "disabled"}},
         )
 
     raise LLMConfigurationError(

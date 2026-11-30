@@ -19,6 +19,7 @@ def test_get_llm_prefers_deepseek_when_both_keys_present() -> None:
     assert resolve_llm_provider(settings) == "deepseek"
     llm = get_llm(settings=settings)
     assert isinstance(llm, ChatDeepSeek)
+    assert llm.extra_body == {"thinking": {"type": "disabled"}}
 
 
 def test_get_llm_falls_back_to_gemini_without_deepseek_key() -> None:
