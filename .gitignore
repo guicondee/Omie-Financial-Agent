@@ -21,3 +21,4 @@ build/
 COMMIT_GUIDE.md
 .smart-commit-context.md
 smart_commit.py
+.langgraph_api
