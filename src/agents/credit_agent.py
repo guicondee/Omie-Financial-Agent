@@ -51,6 +51,7 @@ _END_HINTS = (
     "ate logo",
     "pode finalizar",
     "pode encerrar",
+    "ok pode encerrar",
 )
 _EXCHANGE_HINTS = ("cotacao", "cambio", "dolar", "euro", "libra", "moeda")
 _INCREASE_HINTS = ("aument", "solicito", "solicitar", "novo limite", "elev")
@@ -71,6 +72,9 @@ _ACCEPT_HINTS = (
     "atualizar o score",
     "perfil financeiro",
     "perguntas rapidas",
+    "pode ser",
+    "ok pode ser",
+    "sim",
 )
 _REQUEST_VERBS = (
     "quero",
@@ -250,6 +254,11 @@ _CONFIRMATIONS = {
     "tudo bem",
     "beleza",
     "pode analisar",
+    "ok pode ser",
+    "ok pode analisar",
+    "ok pode aumentar",
+    "ok pode registrar",
+    "ok pode solicitar",
 }
 
 
@@ -365,8 +374,7 @@ def _limit_message(nome: str, limite: float, score: int) -> str:
 def _approved_message(amount: float, *, score: int | None = None) -> str:
     prefix = f"Seu score de crédito agora é {score}. " if score is not None else ""
     return (
-        f"{prefix}Sua solicitação foi aprovada. "
-        f"Seu limite foi aumentado para {format_brl(amount)}."
+        f"{prefix}Sua solicitação foi aprovada. Seu limite foi aumentado para {format_brl(amount)}."
     )
 
 
@@ -415,7 +423,9 @@ def _rejected_message(
     return f"{prefix}Seu pedido foi rejeitado.{ceiling}{offer}".rstrip()
 
 
-def _tool_execution(name: str, args: dict[str, Any], payload: dict[str, Any], success: bool) -> TurnToolExecution:
+def _tool_execution(
+    name: str, args: dict[str, Any], payload: dict[str, Any], success: bool
+) -> TurnToolExecution:
     public = {key: value for key, value in payload.items() if key != "client"}
     return TurnToolExecution(tool_name=name, args=args, output_data=public, success=success)
 
@@ -578,7 +588,9 @@ def build_credit_node(
                 fresh = clients.find_by_cpf(cpf)
                 score_now = fresh.score_credito if fresh is not None else None
                 logger.info("Reanalise automatica do pedido de limite apos entrevista.")
-                return _reply_increase(state, cpf, float(pending_amount), reanalysis_score=score_now)
+                return _reply_increase(
+                    state, cpf, float(pending_amount), reanalysis_score=score_now
+                )
             logger.info("Entrevista concluida sem pedido de limite pendente.")
             reply = _reply_limit(state, cpf)
             if isinstance(reply, dict):
@@ -620,7 +632,11 @@ def build_credit_node(
             logger.info("Encerramento solicitado no atendimento de credito.")
             return build_end_command(farewell, reason="credit_completed")
 
-        if _wants_exchange(normalized) and not _wants_increase(normalized) and "limite" not in normalized:
+        if (
+            _wants_exchange(normalized)
+            and not _wants_increase(normalized)
+            and "limite" not in normalized
+        ):
             logger.info("Handoff implicito: credit -> exchange")
             return Command(goto="exchange", update={"active_agent": "exchange"})
 
@@ -630,9 +646,7 @@ def build_credit_node(
             and _accepts_interview(normalized)
             and not _wants_end(normalized)
         ):
-            draft = (
-                "Vamos atualizar seu perfil com algumas perguntas rápidas sobre sua situação financeira."
-            )
+            draft = "Vamos atualizar seu perfil com algumas perguntas rápidas sobre sua situação financeira."
             final_text, _ = execute_with_output_retry(
                 agent_name="credit",
                 initial_response=draft,
@@ -690,10 +704,16 @@ def build_credit_node(
                 state,
                 _ceiling_question_reply(ceiling),
                 [_tool_execution("check_credit_limit", {}, current, True)],
-                {"client_data": _profile(client), "pending_limit_request": None, "pending_intent": None},
+                {
+                    "client_data": _profile(client),
+                    "pending_limit_request": None,
+                    "pending_intent": None,
+                },
             )
 
-        if amount is not None and (amount <= 0 or _wants_increase(normalized) or not _wants_query(normalized)):
+        if amount is not None and (
+            amount <= 0 or _wants_increase(normalized) or not _wants_query(normalized)
+        ):
             return _reply_increase(state, cpf, amount)
 
         if _wants_increase(normalized) or confirms_offer:
@@ -727,7 +747,9 @@ def build_credit_node(
         ),
         "transfer_to_interview": "Handoff implicito apos aceite da atualizacao de perfil.",
         "transfer_to_exchange": "Handoff implicito para cotacao.",
-        "end_conversation": json.dumps({"action": "end_conversation", "reason": "credit_completed"}),
+        "end_conversation": json.dumps(
+            {"action": "end_conversation", "reason": "credit_completed"}
+        ),
         "reanalyze_signal": REANALYZE_INTENT,
     }
     return credit_node
