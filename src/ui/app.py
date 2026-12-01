@@ -35,6 +35,7 @@ logger = get_logger(__name__)
 
 @st.cache_resource
 def _get_checkpointer_bundle() -> CheckpointerBundle:
+    """Abre o Postgres uma vez por processo. Se o banco cair, devolve memória local."""
     settings = get_settings()
     configure_logging(settings.log_level)
     return create_checkpointer(settings, allow_memory_fallback=True)
@@ -42,6 +43,7 @@ def _get_checkpointer_bundle() -> CheckpointerBundle:
 
 @st.cache_resource
 def _get_compiled_graph(provider: LLMProvider) -> Any:
+    """Compila o grafo com esse checkpointer e com o provedor resolvido."""
     settings = get_settings()
     bundle = _get_checkpointer_bundle()
     return build_bank_graph(
@@ -52,6 +54,7 @@ def _get_compiled_graph(provider: LLMProvider) -> Any:
 
 
 def _get_pending_interrupt_message(snapshot: Any) -> str | None:
+    """Lê, no snapshot, o texto guardado dentro do interrupt() pausado."""
     tasks = getattr(snapshot, "tasks", None) or ()
     for task in tasks:
         interrupts = getattr(task, "interrupts", None) or ()
@@ -65,11 +68,13 @@ def _get_pending_interrupt_message(snapshot: Any) -> str | None:
 
 
 def _has_pending_interrupt(snapshot: Any) -> bool:
+    """Diz se alguma task do snapshot ainda tem um interrupt() sem retomada."""
     tasks = getattr(snapshot, "tasks", None) or ()
     return any(bool(getattr(task, "interrupts", None)) for task in tasks)
 
 
 def _extract_visible_messages(snapshot: Any) -> list[tuple[str, str]]:
+    """Monta a lista (papel, texto) do histórico, incluindo a pergunta da pausa."""
     values = getattr(snapshot, "values", None) or {}
     raw_messages: list[BaseMessage] = values.get("messages", [])
     visible: list[tuple[str, str]] = []
@@ -91,6 +96,7 @@ def _extract_visible_messages(snapshot: Any) -> list[tuple[str, str]]:
 
 
 def _assistant_texts(snapshot: Any) -> list[str]:
+    """Filtra dessa lista só os textos cujo papel é assistant."""
     return [content for role, content in _extract_visible_messages(snapshot) if role == "assistant"]
 
 
@@ -104,6 +110,7 @@ def _new_assistant_texts(before: Any, after: Any) -> list[str]:
 
 
 def _word_chunks(text: str) -> Iterator[str]:
+    """Quebra a string em palavras e devolve uma a uma, com uma pausa curta."""
     words = text.split(" ")
     for index, word in enumerate(words):
         yield word if index == len(words) - 1 else f"{word} "
@@ -111,6 +118,7 @@ def _word_chunks(text: str) -> Iterator[str]:
 
 
 def _stream_assistant_replies(texts: list[str]) -> None:
+    """Desenha cada fala nova do assistente palavra por palavra."""
     for text in texts:
         if not text.strip():
             continue
@@ -119,6 +127,7 @@ def _stream_assistant_replies(texts: list[str]) -> None:
 
 
 def _active_model(settings: Settings, provider: LLMProvider) -> str:
+    """Devolve o nome do modelo do provedor que está em uso."""
     if provider == "deepseek":
         return settings.deepseek_model
     return settings.google_model
@@ -130,6 +139,7 @@ def _render_sidebar(
     snapshot: Any,
     provider: LLMProvider,
 ) -> None:
+    """Desenha o painel com thread, agente ativo, autenticação e os CSVs."""
     with st.sidebar:
         st.header("Painel de Inspeção")
         st.caption("Modo técnico para avaliação — não aparece para o cliente no chat.")
@@ -214,6 +224,7 @@ def _render_sidebar(
 
 
 def main() -> None:
+    """Sobe a página, envia cada texto ao grafo e redesenha o chat com a resposta."""
     st.set_page_config(
         page_title="Banco Ágil — Atendimento Inteligente",
         layout="wide",
