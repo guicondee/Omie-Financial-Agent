@@ -171,6 +171,10 @@ flowchart TD
 
 ---
 
+## Nota de implementação
+
+Um CPF malformado, como 12 dígitos, recebe o pedido para informar os 11 dígitos, sem número de exemplo. Essa frase segue para o cliente. Se uma reescrita do guardrail repetir a instrução interna, o cliente recebe o texto seguro da regra.
+
 ## 8. Mapeamento de Arquivos e Testes
 
 - **Código:** `src/agents/triage_agent.py`, `src/agents/graph.py`, `src/agents/prompts.py` (prompt do extrator/triagem).

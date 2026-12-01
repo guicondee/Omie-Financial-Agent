@@ -320,8 +320,7 @@ def build_triage_nodes(
                 collected_cpf = normalize_cpf(candidate_cpf)
             except InvalidInputError:
                 return _pause_with_reply(
-                    "Não consegui reconhecer um CPF válido. Por favor, informe os 11 dígitos "
-                    "do seu CPF (por exemplo, 123.456.789-01).",
+                    "Não consegui reconhecer um CPF válido. Por favor, informe os 11 dígitos do seu CPF.",
                     state,
                     next_step="collect_cpf",
                     extra_updates={"pending_intent": pending_intent},

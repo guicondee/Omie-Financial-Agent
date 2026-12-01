@@ -200,6 +200,21 @@ def test_triage_anticipated_intent_hands_off_same_turn(tmp_path: Path) -> None:
     assert "agente de" not in reply
 
 
+def test_triage_twelve_digit_cpf_asks_again(tmp_path: Path) -> None:
+    """CPF com 12 dígitos pede os 11 de novo e não mostra a instrução interna do guardrail."""
+    graph, config = _build_test_graph(tmp_path)
+    graph.invoke(create_initial_state(), config=config)
+
+    graph.invoke(Command(resume="132890734655"), config=config)
+    snap = graph.get_state(config)
+    reply = _last_ai_text(graph, config)
+    assert snap.values["auth_attempts"] == 0
+    assert snap.values["triage_step"] == "collect_cpf"
+    assert "11 dígitos" in reply
+    assert "resposta final" not in reply.lower()
+    assert "exibir cpfs" not in reply.lower()
+
+
 def test_triage_invalid_format_does_not_burn_attempt(tmp_path: Path) -> None:
     """CPF ou data malformados orientam o cliente sem incrementar auth_attempts."""
     graph, config = _build_test_graph(tmp_path)
