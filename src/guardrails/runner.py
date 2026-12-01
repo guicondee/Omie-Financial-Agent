@@ -8,6 +8,7 @@ from typing import Any
 from langsmith import traceable
 
 from src.config.logging import get_logger
+from src.domain.normalizers import normalize_text
 from src.guardrails.input_guardrails import evaluate_input_guardrails
 from src.guardrails.models import GuardrailResult, TurnToolExecution
 from src.guardrails.output_guardrails import evaluate_output_guardrails
@@ -44,6 +45,11 @@ def run_output_guardrails(
     return evaluate_output_guardrails(agent_name, response_text, state, turn_tool_calls)
 
 
+def _echoes_internal_instruction(text: str) -> bool:
+    normalized = normalize_text(text)
+    return "resposta final ao cliente" in normalized or "corrija seguindo" in normalized
+
+
 def _build_correction_prompt(result: GuardrailResult) -> str:
     hints = [v.correction_hint or v.reason for v in result.violations]
     joined = " ".join(f"- {hint}" for hint in hints)
@@ -77,11 +83,19 @@ def execute_with_output_retry(
         correction_prompt = _build_correction_prompt(first_check)
         try:
             retried_text, retried_tools = retry_fn(correction_prompt)
-            combined_tools = list(turn_tool_calls or ()) + list(retried_tools or ())
-            second_check = run_output_guardrails(agent_name, retried_text, state, combined_tools)
-            if second_check.allowed:
-                return retried_text, second_check
-            first_check = second_check
+            if _echoes_internal_instruction(retried_text):
+                logger.warning(
+                    "guardrail:output_retry_echo | agent=%s | a reescrita repetiu a instrucao interna",
+                    agent_name,
+                )
+            else:
+                combined_tools = list(turn_tool_calls or ()) + list(retried_tools or ())
+                second_check = run_output_guardrails(
+                    agent_name, retried_text, state, combined_tools
+                )
+                if second_check.allowed:
+                    return retried_text, second_check
+                first_check = second_check
         except Exception as exc:
             logger.error("guardrail:output_retry_error | agent=%s | error=%s", agent_name, exc)
 

@@ -93,6 +93,27 @@ def test_output_guardrail_corrective_retry_fixes_persona_leak() -> None:
     assert final_text == "Posso verificar seu limite de crédito agora mesmo!"
 
 
+def test_output_guardrail_discards_retry_that_echoes_the_instruction() -> None:
+    state = create_initial_state()
+
+    def _echo(_prompt: str) -> tuple[str, list[TurnToolExecution]]:
+        return (
+            "Entendi. Segue a resposta final ao cliente, sem exibir CPFs: "
+            "informe o documento novamente.",
+            [],
+        )
+
+    final_text, result = execute_with_output_retry(
+        agent_name="triage",
+        initial_response="Informe o CPF, por exemplo 123.456.789-01.",
+        state=state,
+        retry_fn=_echo,
+    )
+    assert result.allowed is False
+    assert "resposta final" not in final_text.lower()
+    assert "Banco Ágil" in final_text
+
+
 def test_output_guardrail_falls_back_when_retry_still_leaks() -> None:
     state = _auth_state("credit")
 
