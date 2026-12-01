@@ -43,6 +43,7 @@ _CURRENCY_ALIASES: tuple[tuple[str, str], ...] = (
     ("btc", "BTC"),
     ("ethereum", "ETH"),
     ("eth", "ETH"),
+    ("solana", "SOL"),
 )
 
 SUPPORTED_CURRENCIES = (
