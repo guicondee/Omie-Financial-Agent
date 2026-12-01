@@ -44,7 +44,16 @@ _END_HINTS = (
     "nao preciso de mais nada",
     "pode finalizar",
 )
-_CREDIT_HINTS = ("limite", "credito", "aumento", "score", "cartao", "entrevista")
+_CREDIT_HINTS = (
+    "limite",
+    "credito",
+    "aumento",
+    "score",
+    "cartao",
+    "entrevista",
+    "meu limite",
+    "meu credito",
+)
 
 
 def format_brl(value: float) -> str:
