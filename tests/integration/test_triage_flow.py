@@ -12,7 +12,7 @@ from langgraph.types import Command
 
 from src.agents.graph import build_bank_graph
 from src.agents.state import create_initial_state
-from src.agents.triage_agent import TriageExtraction, extract_triage_fallback
+from src.agents.triage.rules import TriageExtraction, extract_triage_fallback
 from src.domain.exceptions import DataRepositoryError
 from src.domain.models import ExchangeQuote
 from src.repositories.client_repo import ClientRepository
@@ -52,6 +52,16 @@ class _FakeTriageLLM:
     def with_structured_output(self, _schema: type[TriageExtraction]) -> _FakeStructuredRunnable:
         return _FakeStructuredRunnable(mode=self.mode)
 
+    def bind_tools(self, tools: list[Any]) -> Any:
+        names = {getattr(tool, "name", "") for tool in tools}
+        if "get_exchange_rate" in names:
+            from tests.integration.test_exchange_flow import _ExchangeChatLLM
+
+            return _ExchangeChatLLM()
+        from tests.integration.test_credit_flow import _CreditChatLLM
+
+        return _CreditChatLLM()
+
 
 def _seed_repo(tmp_path: Path) -> ClientRepository:
     csv_path = tmp_path / "clientes.csv"
@@ -64,12 +74,16 @@ def _seed_repo(tmp_path: Path) -> ClientRepository:
     return ClientRepository(csv_path)
 
 
-def _build_test_graph(tmp_path: Path, llm_mode: str = "normal") -> tuple[Any, dict[str, Any]]:
+def _build_test_graph(
+    tmp_path: Path,
+    llm_mode: str = "normal",
+    llm: Any | None = None,
+) -> tuple[Any, dict[str, Any]]:
     repo = _seed_repo(tmp_path)
     checkpointer = InMemorySaver()
     graph = build_bank_graph(
         checkpointer=checkpointer,
-        llm=_FakeTriageLLM(mode=llm_mode),  # type: ignore[arg-type]
+        llm=llm or _FakeTriageLLM(mode=llm_mode),  # type: ignore[arg-type]
         client_repo=repo,
         exchange_service=_StubExchangeService(),  # type: ignore[arg-type]
     )
@@ -179,7 +193,9 @@ def test_triage_exit_mid_flow(tmp_path: Path) -> None:
 
 def test_triage_anticipated_intent_hands_off_same_turn(tmp_path: Path) -> None:
     """CA-001.5: intencao mencionada antes da autenticacao dispara handoff direto no mesmo turno."""
-    graph, config = _build_test_graph(tmp_path)
+    from tests.integration.test_exchange_flow import _ExchangeChatLLM
+
+    graph, config = _build_test_graph(tmp_path, llm=_ExchangeChatLLM())
     graph.invoke(create_initial_state(), config=config)
 
     graph.invoke(

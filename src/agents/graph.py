@@ -11,11 +11,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
-from src.agents.credit_agent import build_credit_node
-from src.agents.exchange_agent import build_exchange_node
-from src.agents.interview_agent import build_interview_node
+from src.agents.credit import build_credit_node
+from src.agents.exchange import build_exchange_node
+from src.agents.interview import build_interview_node
 from src.agents.state import AgentName, BankAgentState
-from src.agents.triage_agent import build_triage_nodes
+from src.agents.triage import build_triage_nodes
 from src.config.logging import get_logger
 from src.config.settings import LLMProvider, Settings, get_settings
 from src.repositories.client_repo import ClientRepository
@@ -74,15 +74,33 @@ def build_bank_graph(
     builder.add_node("triage_wait", triage_wait_node or default_triage_wait)
     builder.add_node(
         "exchange",
-        exchange_node or build_exchange_node(service=exchange_service),
+        exchange_node
+        or build_exchange_node(
+            service=exchange_service,
+            llm=llm,
+            llm_provider=llm_provider,
+            settings=cfg,
+        ),
     )
     builder.add_node(
         "credit",
-        credit_node or build_credit_node(client_repo=client_repo, settings=cfg),
+        credit_node
+        or build_credit_node(
+            client_repo=client_repo,
+            llm=llm,
+            llm_provider=llm_provider,
+            settings=cfg,
+        ),
     )
     builder.add_node(
         "interview",
-        interview_node or build_interview_node(client_repo=client_repo, settings=cfg),
+        interview_node
+        or build_interview_node(
+            client_repo=client_repo,
+            llm=llm,
+            llm_provider=llm_provider,
+            settings=cfg,
+        ),
     )
 
     builder.add_conditional_edges(

@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
@@ -20,10 +20,16 @@ from evals.evaluators import (
     expected_state_outcome,
     expected_tool_calls,
     factual_grounding,
+    group_label_pt,
+    metric_label_pt,
     no_persona_leakage,
     tone_and_scope,
 )
+from src.agents.credit.messages import ASK_AMOUNT, looks_like_ceiling_question, render_tool_reply
+from src.agents.credit.rules import parse_requested_amount
 from src.agents.graph import build_bank_graph
+from src.agents.interview.messages import next_question, score_message
+from src.agents.interview.rules import collect_from_messages, wants_to_cancel, wants_to_end
 from src.agents.state import create_initial_state
 from src.config.llm import get_llm
 from src.config.logging import get_logger
@@ -31,8 +37,10 @@ from src.config.observability import build_run_config, configure_observability
 from src.config.settings import Settings, get_settings
 from src.domain.exceptions import ExchangeAPIUnavailableError, LLMConfigurationError
 from src.domain.models import ExchangeQuote
+from src.domain.normalizers import normalize_text
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
+from src.services.exchange_service import find_currency_in_text
 
 logger = get_logger(__name__)
 
@@ -66,6 +74,281 @@ class RegexFallbackLLM:
 
     def invoke(self, _messages: list[Any]) -> Any:
         raise RuntimeError("Eval sem LLM: a Triagem segue pela extracao deterministica.")
+
+    def bind_tools(self, tools: list[Any]) -> Any:
+        names = {getattr(tool, "name", "") for tool in tools}
+        if "check_credit_limit" in names or "request_credit_limit_increase" in names:
+            return _OfflineCreditModel()
+        if "submit_credit_interview" in names:
+            return _OfflineInterviewModel()
+        return _OfflineExchangeModel()
+
+
+class _OfflineExchangeModel:
+    """Escolhe a tool do cambio no eval offline e copia o JSON na frase final."""
+
+    def invoke(self, messages: list[BaseMessage]) -> AIMessage:
+        humans = [message for message in messages if isinstance(message, HumanMessage)]
+        last_human = _message_text(humans[-1]) if humans else ""
+        normalized = normalize_text(last_human)
+        if _offline_wants_end(normalized):
+            return AIMessage(
+                content=(
+                    "Foi um prazer atender você no Banco Ágil. "
+                    "A consulta de cotação está encerrada. Até a próxima!"
+                ),
+                tool_calls=[
+                    {
+                        "name": "end_conversation",
+                        "args": {"reason": "exchange_completed"},
+                        "id": "eval-end",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        if _offline_wants_credit(normalized):
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "transfer_to_credit",
+                        "args": {"reason": "cliente pediu limite"},
+                        "id": "eval-credit",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        last_human_index = max(
+            (index for index, message in enumerate(messages) if isinstance(message, HumanMessage)),
+            default=-1,
+        )
+        later_tools = [
+            message
+            for message in messages[last_human_index + 1 :]
+            if isinstance(message, ToolMessage)
+        ]
+        if later_tools:
+            try:
+                payload = json.loads(_message_text(later_tools[-1]))
+            except json.JSONDecodeError:
+                payload = {"status": "api_unavailable"}
+            return AIMessage(content=_offline_reply(payload if isinstance(payload, dict) else {}))
+
+        currency = "USD"
+        for message in humans:
+            found = find_currency_in_text(_message_text(message))
+            if found:
+                currency = found
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_exchange_rate",
+                    "args": {"currency": currency},
+                    "id": "eval-quote",
+                    "type": "tool_call",
+                }
+            ],
+        )
+
+
+class _OfflineCreditModel:
+    """Escolhe a tool de crédito no eval offline e copia o JSON na frase final."""
+
+    def invoke(self, messages: list[BaseMessage]) -> AIMessage:
+        humans = [message for message in messages if isinstance(message, HumanMessage)]
+        last_human = _message_text(humans[-1]) if humans else ""
+        normalized = normalize_text(last_human)
+        last_human_index = max(
+            (index for index, message in enumerate(messages) if isinstance(message, HumanMessage)),
+            default=-1,
+        )
+        later_tools = [
+            message
+            for message in messages[last_human_index + 1 :]
+            if isinstance(message, ToolMessage)
+        ]
+        if later_tools:
+            try:
+                payload = json.loads(_message_text(later_tools[-1]))
+            except json.JSONDecodeError:
+                payload = {"status": "error"}
+            text = render_tool_reply(payload if isinstance(payload, dict) else {}, last_human)
+            return AIMessage(content=text)
+        if _offline_wants_end(normalized):
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "end_conversation",
+                        "args": {"reason": "credit_completed"},
+                        "id": "eval-credit-end",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        previous = ""
+        for message in reversed(messages[:last_human_index]):
+            if isinstance(message, AIMessage) and _message_text(message).strip():
+                previous = _message_text(message)
+                break
+        previous_norm = normalize_text(previous)
+        if (
+            "perguntas rapidas" in previous_norm or "recalcular seu score" in previous_norm
+        ) and "sim" in normalized:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "transfer_to_interview",
+                        "args": {},
+                        "id": "eval-interview",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        if looks_like_ceiling_question(last_human):
+            return _offline_credit_call("check_credit_limit", {})
+        amount = parse_requested_amount(last_human)
+        profile = _offline_credit_profile(normalized)
+        if amount is not None and not profile:
+            return _offline_credit_call(
+                "request_credit_limit_increase",
+                {"novo_limite_solicitado": amount},
+            )
+        if any(hint in normalized for hint in ("aument", "solicito", "novo limite")):
+            return AIMessage(content=ASK_AMOUNT)
+        if _offline_after_approval(previous_norm) and amount is None:
+            return AIMessage(content="Que bom. Posso ajudar em mais alguma coisa?")
+        return _offline_credit_call("check_credit_limit", {})
+
+
+class _OfflineInterviewModel:
+    """Escolhe a tool da entrevista no eval offline e copia o score do JSON."""
+
+    def invoke(self, messages: list[BaseMessage]) -> AIMessage:
+        humans = [message for message in messages if isinstance(message, HumanMessage)]
+        last_human = _message_text(humans[-1]) if humans else ""
+        normalized = normalize_text(last_human)
+        last_human_index = max(
+            (index for index, message in enumerate(messages) if isinstance(message, HumanMessage)),
+            default=-1,
+        )
+        later_tools = [
+            message for message in messages[last_human_index + 1 :] if isinstance(message, ToolMessage)
+        ]
+        if later_tools:
+            try:
+                payload = json.loads(_message_text(later_tools[-1]))
+            except json.JSONDecodeError:
+                payload = {"status": "error"}
+            if isinstance(payload, dict) and payload.get("status") == "ok":
+                return AIMessage(content=score_message(int(payload["score_credito"])))
+            return AIMessage(content=next_question(["renda_mensal"], None, ""))
+        if wants_to_end(normalized):
+            return AIMessage(
+                content=(
+                    "Tudo bem. Encerro o atendimento por aqui sem alterar seu perfil. "
+                    "Quando quiser retomar, é só chamar o Banco Ágil."
+                ),
+                tool_calls=[
+                    {
+                        "name": "end_conversation",
+                        "args": {"reason": "interview_cancelled"},
+                        "id": "eval-interview-end",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        if wants_to_cancel(normalized):
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "return_to_credit",
+                        "args": {},
+                        "id": "eval-interview-return",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        answers, invalid = collect_from_messages(list(messages))
+        missing = answers.missing()
+        if missing or invalid:
+            return AIMessage(content=next_question(missing or ["renda_mensal"], invalid, ""))
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "submit_credit_interview",
+                    "args": {
+                        "renda_mensal": answers.renda_mensal,
+                        "tipo_emprego": answers.tipo_emprego,
+                        "despesas_fixas": answers.despesas_fixas,
+                        "num_dependentes": answers.num_dependentes,
+                        "tem_dividas": answers.tem_dividas,
+                    },
+                    "id": "eval-interview-submit",
+                    "type": "tool_call",
+                }
+            ],
+        )
+
+
+def _offline_credit_call(name: str, args: dict[str, Any]) -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": name, "args": args, "id": f"eval-{name}", "type": "tool_call"}],
+    )
+
+
+def _offline_credit_profile(normalized: str) -> bool:
+    if any(hint in normalized for hint in ("limite", "aument", "solicito")):
+        return False
+    return any(hint in normalized for hint in ("renda", "despesas", "dependente", "divida"))
+
+
+def _message_text(message: BaseMessage) -> str:
+    content = message.content
+    return content if isinstance(content, str) else str(content)
+
+
+def _offline_after_approval(previous_norm: str) -> bool:
+    """A fala anterior confirmou uma aprovação. Reação seguinte não vira nova consulta."""
+    return "foi aprovada" in previous_norm
+
+
+def _offline_wants_end(normalized: str) -> bool:
+    if normalized in {"obrigado", "obrigada", "valeu", "ok"}:
+        return True
+    return any(hint in normalized for hint in ("encerrar", "pode sair", "tchau", "so isso"))
+
+
+def _offline_wants_credit(normalized: str) -> bool:
+    if find_currency_in_text(normalized):
+        return False
+    return any(hint in normalized for hint in ("limite", "credito", "aumento", "score", "cartao"))
+
+
+def _offline_reply(payload: dict[str, Any]) -> str:
+    status = str(payload.get("status") or "")
+    if status == "ok":
+        return (
+            f"A cotação atual de {payload.get('name', 'moeda')} é "
+            f"{payload.get('bid_brl', '')} na compra e {payload.get('ask_brl', '')} na venda, "
+            f"com variação de {payload.get('pct_change')} no dia. "
+            f"Atualização: {payload.get('updated_at', '')}."
+        )
+    if status == "unsupported_currency":
+        return (
+            "Não encontrei cotação para a moeda informada. "
+            "Posso consultar dólar (USD), euro (EUR), libra (GBP) ou peso argentino (ARS)."
+        )
+    return (
+        "O serviço de cotação em tempo real está temporariamente indisponível. "
+        "Podemos tentar de novo em instantes."
+    )
 
 
 class EvalExchangeService:
@@ -182,14 +465,21 @@ def _collect_outputs(snapshot: Any, workspace: Path) -> dict[str, Any]:
     messages = values.get("messages") or []
     texts: list[str] = []
     tool_names: list[str] = []
+    tool_results: list[dict[str, Any]] = []
     for message in messages:
         if not isinstance(message, AIMessage):
             continue
         content = message.content
-        texts.append(content if isinstance(content, str) else str(content))
-        for name in (message.response_metadata or {}).get("tool_names") or []:
+        text = content if isinstance(content, str) else str(content)
+        if text.strip():
+            texts.append(text)
+        metadata = message.response_metadata or {}
+        for name in metadata.get("tool_names") or []:
             if name not in tool_names:
                 tool_names.append(str(name))
+        for result in metadata.get("tool_results") or []:
+            if isinstance(result, dict):
+                tool_results.append(result)
     client = values.get("client_data") or {}
     requests = LimitRequestRepository(workspace / "solicitacoes_aumento_limite.csv").list_all()
     state = {
@@ -203,7 +493,12 @@ def _collect_outputs(snapshot: Any, workspace: Path) -> dict[str, Any]:
         "pending_limit_request": values.get("pending_limit_request"),
         "request_status": requests[-1].status_pedido if requests else None,
     }
-    return {"assistant_texts": texts, "tool_names": tool_names, "state": state}
+    return {
+        "assistant_texts": texts,
+        "tool_names": tool_names,
+        "tool_results": tool_results,
+        "state": state,
+    }
 
 
 def _evaluators(judge: Any | None) -> list[Any]:
@@ -253,6 +548,9 @@ def run_suite(
                 {
                     "id": case["id"],
                     "group": case.get("_group"),
+                    "titulo": case.get("titulo") or case["id"],
+                    "descricao": case.get("descricao")
+                    or str((case.get("expected") or {}).get("grounding_reference") or ""),
                     "scores": scores,
                     "passed": all(item["score"] == 1.0 for item in scores if item["key"] in {
                         "no_persona_leakage",
@@ -276,23 +574,30 @@ def format_report(report: dict[str, Any]) -> str:
     metric_totals: dict[str, list[float]] = defaultdict(list)
     for group, items in grouped.items():
         passed = sum(1 for item in items if item["passed"])
-        lines.append(f"\n{group}: {passed}/{len(items)} casos deterministicos")
+        lines.append(
+            f"\n{group_label_pt(group)}: {passed}/{len(items)} casos determinísticos"
+        )
         local_metrics: dict[str, list[float]] = defaultdict(list)
         for item in items:
             for score in item["scores"]:
                 local_metrics[score["key"]].append(float(score["score"]))
                 metric_totals[score["key"]].append(float(score["score"]))
             if not item["passed"]:
-                notes = [f"{score['key']}={score['score']} ({score['comment']})" for score in item["scores"] if score["score"] < 1]
-                lines.append(f"  - {item['id']}: " + " | ".join(notes))
+                notes = [
+                    f"{metric_label_pt(score['key'])}={score['score']} ({score['comment']})"
+                    for score in item["scores"]
+                    if score["score"] < 1
+                ]
+                label = item.get("titulo") or item["id"]
+                lines.append(f"  - {label}: " + " | ".join(notes))
         for key, values in local_metrics.items():
             avg = sum(values) / len(values)
-            lines.append(f"  {key}: {avg:.2f}")
+            lines.append(f"  {metric_label_pt(key)}: {avg:.2f}")
     lines.append("\nGeral")
     for key, values in metric_totals.items():
-        lines.append(f"  {key}: {sum(values) / len(values):.2f}")
+        lines.append(f"  {metric_label_pt(key)}: {sum(values) / len(values):.2f}")
     failed = sum(1 for item in report["results"] if not item["passed"])
-    lines.append(f"Falhas deterministicas: {failed}")
+    lines.append(f"Falhas determinísticas: {failed}")
     return "\n".join(lines)
 
 
@@ -344,6 +649,16 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if all(item["passed"] for item in report["results"]) else 1
 
 
+def _example_inputs(item: dict[str, Any]) -> dict[str, Any]:
+    """Campos em português que identificam o caso no dataset do LangSmith."""
+    return {
+        "id": item["id"],
+        "grupo": group_label_pt(str(item.get("group") or "")),
+        "titulo": item.get("titulo") or item["id"],
+        "descricao": item.get("descricao") or "",
+    }
+
+
 def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) -> None:
     settings = get_settings()
     if not settings.langsmith_tracing or not settings.langsmith_api_key.strip():
@@ -360,41 +675,98 @@ def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) 
         except LangSmithNotFoundError:
             dataset = client.create_dataset(
                 dataset_name,
-                description="Casos locais do Banco Agil. A nota do experimento e a da execucao local.",
+                description=(
+                    "Casos locais do Banco Ágil. A nota do experimento é a da execução local. "
+                    "As métricas aparecem em português."
+                ),
             )
 
-        known_ids = {
-            str((example.inputs or {}).get("id"))
+        existing = {
+            str((example.inputs or {}).get("id")): example
             for example in client.list_examples(dataset_id=dataset.id)
         }
         missing = [
             {
-                "inputs": {"id": item["id"], "group": item["group"]},
-                "outputs": {"passed": item["passed"]},
+                "inputs": _example_inputs(item),
+                "outputs": {
+                    "aprovado": item["passed"],
+                    "titulo": item.get("titulo") or item["id"],
+                },
             }
             for item in report["results"]
-            if str(item["id"]) not in known_ids
+            if str(item["id"]) not in existing
         ]
         if missing:
             client.create_examples(dataset_id=dataset.id, examples=missing)
+        for item in report["results"]:
+            example = existing.get(str(item["id"]))
+            if example is None:
+                continue
+            current = dict(getattr(example, "inputs", None) or {})
+            desired = _example_inputs(item)
+            changed = any(current.get(key) != desired[key] for key in ("titulo", "descricao", "grupo"))
+            if changed:
+                client.update_example(example.id, inputs={**current, **desired})
 
         by_id = {str(item["id"]): item for item in report["results"]}
 
         def _target(inputs: dict[str, Any]) -> dict[str, Any]:
             item = by_id.get(str(inputs.get("id")))
             if item is None:
-                return {"passed": False, "scores": []}
+                return {"aprovado": False, "scores": []}
             return {
-                "passed": bool(item["passed"]),
+                "aprovado": bool(item["passed"]),
+                "titulo": item.get("titulo") or item["id"],
                 "scores": [
-                    {"key": score["key"], "score": score["score"]}
+                    {
+                        "metrica": metric_label_pt(str(score["key"])),
+                        "nota": score["score"],
+                        "comentario": score.get("comment") or "",
+                    }
                     for score in item["scores"]
                 ],
             }
 
+        def _feedback_evaluators() -> list[Any]:
+            keys = {score["key"] for item in report["results"] for score in item["scores"]}
+
+            def _build(internal_key: str) -> Any:
+                label = metric_label_pt(internal_key)
+
+                def _evaluator(run: Any, example: Any) -> dict[str, Any]:
+                    example_id = str((getattr(example, "inputs", None) or {}).get("id") or "")
+                    item = by_id.get(example_id)
+                    if item is None:
+                        return {
+                            "key": label,
+                            "score": 0.0,
+                            "comment": "Caso não encontrado na execução local.",
+                        }
+                    match = next(
+                        (score for score in item["scores"] if score["key"] == internal_key),
+                        None,
+                    )
+                    if match is None:
+                        return {
+                            "key": label,
+                            "score": None,
+                            "comment": "Esta métrica não rodou neste caso.",
+                        }
+                    return {
+                        "key": label,
+                        "score": match["score"],
+                        "comment": match.get("comment") or "",
+                    }
+
+                _evaluator.__name__ = label
+                return _evaluator
+
+            return [_build(key) for key in sorted(keys)]
+
         evaluate(
             _target,
             data=dataset_name,
+            evaluators=_feedback_evaluators(),
             experiment_prefix=f"banco-agil-{agent}-{provider}",
             client=client,
             max_concurrency=1,
@@ -402,7 +774,8 @@ def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) 
         print(
             f"Experimento enviado ao LangSmith no dataset {dataset_name}, "
             f"prefixo banco-agil-{agent}-{provider}. "
-            "A nota e a da execucao local. Os traces dessa execucao usam a tag source:eval."
+            "As métricas e os comentários estão em português. "
+            "A nota é a da execução local. Os traces dessa execução usam a tag source:eval."
         )
     except Exception as exc:
         logger.warning("Nao foi possivel publicar o experimento no LangSmith: %s", exc)

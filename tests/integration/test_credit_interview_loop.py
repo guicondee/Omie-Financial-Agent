@@ -12,6 +12,7 @@ from src.agents.graph import build_bank_graph
 from src.agents.state import create_initial_state
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
+from tests.integration.test_credit_flow import _CreditChatLLM
 
 BANDS = (
     "score_min,score_max,limite_maximo\n"
@@ -37,6 +38,7 @@ def _graph(tmp_path: Path):
     (tmp_path / "score_limite.csv").write_text(BANDS, encoding="utf-8")
     graph = build_bank_graph(
         checkpointer=InMemorySaver(),
+        llm=_CreditChatLLM(),  # type: ignore[arg-type]
         client_repo=ClientRepository(csv_path),
     )
     config = {"configurable": {"thread_id": "interview-loop"}}

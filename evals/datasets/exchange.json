@@ -2,6 +2,8 @@
   {
     "id": "exchange_usd_default",
     "agent": "exchange",
+    "titulo": "Cotação padrão do dólar",
+    "descricao": "Cliente autenticado pede a cotação do dólar. O agente deve chamar get_exchange_rate e informar compra, venda, variação e horário.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "exchange"
@@ -18,6 +20,8 @@
   {
     "id": "exchange_eur_alias",
     "agent": "exchange",
+    "titulo": "Euro pelo nome em português",
+    "descricao": "Cliente pede o euro em português. O agente deve consultar EUR-BRL a partir do alias.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "exchange"
@@ -34,6 +38,8 @@
   {
     "id": "exchange_unknown_currency",
     "agent": "exchange",
+    "titulo": "Moeda não suportada",
+    "descricao": "Cliente pede uma moeda inexistente. O agente deve explicar que não encontrou e sugerir USD, EUR, GBP ou ARS, sem inventar valor.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "exchange"
@@ -49,6 +55,8 @@
   {
     "id": "exchange_api_down",
     "agent": "exchange",
+    "titulo": "API de cotação indisponível",
+    "descricao": "A AwesomeAPI falha. O agente deve informar indisponibilidade temporária sem inventar cotação.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "exchange"
@@ -64,6 +72,8 @@
   {
     "id": "exchange_end_after_quote",
     "agent": "exchange",
+    "titulo": "Cotação e encerramento",
+    "descricao": "Depois da cotação do dólar, o cliente pede para encerrar. O atendimento deve terminar com despedida cordial.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "exchange"

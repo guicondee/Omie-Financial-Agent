@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from src.agents.credit_agent import REANALYZE_INTENT
+from src.agents.credit.messages import ASK_AMOUNT, looks_like_ceiling_question, render_tool_reply
+from src.agents.credit.rules import parse_requested_amount
 from src.agents.graph import build_bank_graph
-from src.agents.state import create_initial_state
+from src.agents.react_support import history_for_model
+from src.agents.state import REANALYZE_INTENT, create_initial_state
+from src.domain.normalizers import normalize_text
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
 
@@ -36,10 +41,166 @@ def _seed(tmp_path: Path, row: str) -> ClientRepository:
     return ClientRepository(csv_path)
 
 
+class _CreditChatLLM:
+    """Falso offline: escolhe a tool de crédito e copia o JSON na frase seguinte."""
+
+    def bind_tools(self, tools: list[Any]) -> Any:
+        names = {getattr(tool, "name", "") for tool in tools}
+        if "submit_credit_interview" in names:
+            from evals.run_evals import _OfflineInterviewModel
+
+            return _OfflineInterviewModel()
+        return self
+
+    def invoke(self, messages: list[BaseMessage]) -> AIMessage:
+        humans = [message for message in messages if isinstance(message, HumanMessage)]
+        last_human = _message_text(humans[-1]) if humans else ""
+        normalized = normalize_text(last_human)
+        last_human_index = max(
+            (index for index, message in enumerate(messages) if isinstance(message, HumanMessage)),
+            default=-1,
+        )
+        later_tools = [
+            message
+            for message in messages[last_human_index + 1 :]
+            if isinstance(message, ToolMessage)
+        ]
+        if later_tools:
+            try:
+                payload = json.loads(_message_text(later_tools[-1]))
+            except json.JSONDecodeError:
+                payload = {"status": "error"}
+            text = render_tool_reply(payload if isinstance(payload, dict) else {}, last_human)
+            return AIMessage(content=text)
+
+        if _wants_end(normalized):
+            return _tool_message(
+                "end_conversation",
+                {"reason": "credit_completed"},
+                "call-end",
+                "",
+            )
+        if _wants_exchange(normalized):
+            return _tool_message(
+                "transfer_to_exchange",
+                {"reason": "cliente pediu cotacao"},
+                "call-exchange",
+                "",
+            )
+
+        previous = _previous_assistant(messages, last_human_index)
+        previous_norm = normalize_text(previous)
+        if _offered_interview(previous_norm) and _accepts_interview(normalized):
+            return _tool_message("transfer_to_interview", {}, "call-interview", "")
+        if "registre o pedido" in previous_norm and _is_short_confirmation(normalized):
+            offered = parse_requested_amount(previous)
+            if offered is not None:
+                return _tool_message(
+                    "request_credit_limit_increase",
+                    {"novo_limite_solicitado": offered},
+                    "call-increase",
+                    "",
+                )
+        if looks_like_ceiling_question(last_human):
+            return _tool_message("check_credit_limit", {}, "call-limit", "")
+
+        amount = parse_requested_amount(last_human)
+        if amount is not None and not _looks_like_profile(normalized):
+            return _tool_message(
+                "request_credit_limit_increase",
+                {"novo_limite_solicitado": amount},
+                "call-increase",
+                "",
+            )
+        if _looks_like_profile(normalized):
+            return _tool_message("check_credit_limit", {}, "call-limit", "")
+        if _wants_increase(normalized) or (
+            _is_short_confirmation(normalized) and "pedido de aumento" in previous_norm
+        ):
+            return AIMessage(content=ASK_AMOUNT)
+        return _tool_message("check_credit_limit", {}, "call-limit", "")
+
+
+def _message_text(message: BaseMessage) -> str:
+    content = message.content
+    return content if isinstance(content, str) else str(content)
+
+
+def _tool_message(name: str, args: dict[str, Any], call_id: str, content: str) -> AIMessage:
+    return AIMessage(
+        content=content,
+        tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
+    )
+
+
+def _previous_assistant(messages: list[BaseMessage], last_human_index: int) -> str:
+    for message in reversed(messages[:last_human_index]):
+        if isinstance(message, AIMessage) and _message_text(message).strip():
+            return _message_text(message)
+    return ""
+
+
+def _wants_end(normalized: str) -> bool:
+    return any(hint in normalized for hint in ("encerrar", "pode sair", "tchau", "ate logo"))
+
+
+def _wants_exchange(normalized: str) -> bool:
+    if "limite" in normalized or "aument" in normalized:
+        return False
+    return any(hint in normalized for hint in ("cotacao", "cambio", "dolar", "euro", "libra", "moeda"))
+
+
+def _wants_increase(normalized: str) -> bool:
+    return any(hint in normalized for hint in ("aument", "solicito", "solicitar", "novo limite"))
+
+
+def _offered_interview(previous: str) -> bool:
+    return "perguntas rapidas" in previous or "recalcular seu score" in previous
+
+
+def _accepts_interview(normalized: str) -> bool:
+    if re.search(r"\bsim\b", normalized):
+        return True
+    return any(hint in normalized for hint in ("vamos", "entrevista", "atualizar meu", "atualizar o score"))
+
+
+_CONFIRMATIONS = {
+    "sim",
+    "ok",
+    "okay",
+    "pode",
+    "quero",
+    "claro",
+    "isso",
+    "vamos",
+    "por favor",
+    "pode ser",
+    "quero sim",
+    "sim quero",
+    "pode sim",
+    "sim pode",
+    "ta",
+    "tudo bem",
+    "beleza",
+}
+
+
+def _is_short_confirmation(normalized: str) -> bool:
+    cleaned = re.sub(r"[^a-z\s]", "", normalized).strip()
+    return cleaned in _CONFIRMATIONS
+
+
+def _looks_like_profile(normalized: str) -> bool:
+    if any(hint in normalized for hint in ("limite", "aument", "solicito")):
+        return False
+    return any(hint in normalized for hint in ("renda", "despesas", "dependente", "divida", "clt", "mei"))
+
+
 def _graph(tmp_path: Path, row: str, interview_node: Any | None = None):
     repo = _seed(tmp_path, row)
     graph = build_bank_graph(
         checkpointer=InMemorySaver(),
+        llm=_CreditChatLLM(),  # type: ignore[arg-type]
         client_repo=repo,
         interview_node=interview_node,
     )
@@ -282,6 +443,35 @@ def test_ceiling_question_does_not_increase_until_confirmation(tmp_path: Path) -
     assert repo.find_by_cpf("22233344455").limite_atual == 7000.0  # type: ignore[union-attr]
     stored = LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv").list_all()
     assert [item.status_pedido for item in stored] == ["rejeitado", "aprovado"]
+
+
+def test_credit_history_omits_tool_calls_without_responses() -> None:
+    state = create_initial_state()
+    state["messages"] = [
+        HumanMessage(content="olá"),
+        AIMessage(content="Como posso ajudar?"),
+        HumanMessage(content="meu limite"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "check_credit_limit",
+                    "args": {},
+                    "id": "call-orphan",
+                    "type": "tool_call",
+                }
+            ],
+        ),
+        HumanMessage(content="qual é o meu limite atual?"),
+    ]
+    history = history_for_model(state)
+    assert [type(message).__name__ for message in history] == [
+        "HumanMessage",
+        "AIMessage",
+        "HumanMessage",
+        "HumanMessage",
+    ]
+    assert all(not getattr(message, "tool_calls", None) for message in history)
 
 
 def test_explicit_seven_thousand_request_is_approved(tmp_path: Path) -> None:

@@ -34,6 +34,12 @@ def parse_scaled_amount(token: str) -> float:
     return value
 
 
+def format_brl(value: float) -> str:
+    """Formata um float no padrao monetario brasileiro."""
+    formatted = f"{value:,.2f}"
+    return "R$ " + formatted.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
 def _parse_number(raw: str) -> float:
     sign = -1.0 if raw.startswith("-") else 1.0
     body = raw.lstrip("-")

@@ -8,6 +8,7 @@ from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
 AgentName = Literal["triage", "credit", "interview", "exchange"]
+REANALYZE_INTENT = "reanalyze_limit"
 TriageStep = Literal["greet", "collect_cpf", "collect_dob", "collect_intent"]
 
 

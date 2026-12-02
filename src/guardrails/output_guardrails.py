@@ -36,6 +36,18 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _CPF_RE = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|(?<!\d)\d{11}(?!\d)")
 _MONETARY_QUOTE_RE = re.compile(r"r\$\s*\d+([.,]\d+)?", re.IGNORECASE)
+_BRL_TOKEN_RE = re.compile(
+    r"R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?|\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_QUOTE_AMOUNT_KEYS = ("bid", "ask", "high", "low")
+_CREDIT_AMOUNT_KEYS = (
+    "limite_atual",
+    "novo_limite_solicitado",
+    "limite_maximo_permitido",
+    "table_ceiling",
+)
+_CREDIT_TOOL_NAMES = ("check_credit_limit", "request_credit_limit_increase")
 
 _TRIAGE_ENUMERATION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bcpf\s+(encontrado|localizado|valido|cadastrado)\b.{0,30}\bdata\b"),
@@ -60,6 +72,162 @@ _DEFAULT_FALLBACK = (
     "Desculpe, tive um imprevisto ao formular sua resposta. "
     "Poderia repetir ou detalhar como posso ajudar você no Banco Ágil?"
 )
+
+
+def _parse_brl_token(raw: str) -> float | None:
+    """Converte um trecho em reais (5,82 ou 5.82) para float arredondado."""
+    token = raw.strip().replace("R$", "").strip()
+    if not token:
+        return None
+    if "," in token:
+        token = token.replace(".", "").replace(",", ".")
+    try:
+        return round(float(token), 2)
+    except ValueError:
+        return None
+
+
+def _quoted_brl_amounts(text: str) -> list[float]:
+    """Lista os valores em R$ que a frase ao cliente realmente escreveu."""
+    amounts: list[float] = []
+    for match in _BRL_TOKEN_RE.finditer(text):
+        parsed = _parse_brl_token(match.group(1))
+        if parsed is not None:
+            amounts.append(parsed)
+    return amounts
+
+
+def _amount_from_tool(value: Any) -> float | None:
+    """Lê um número de cotação no JSON da tool, em float ou em texto R$."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return round(float(value), 2)
+    if isinstance(value, str):
+        return _parse_brl_token(value)
+    return None
+
+
+def _successful_quotes(tool_calls: Sequence[TurnToolExecution]) -> list[TurnToolExecution]:
+    """Chamadas de get_exchange_rate que devolveram status ok neste turno."""
+    return [
+        item for item in tool_calls if item.tool_name == "get_exchange_rate" and item.success
+    ]
+
+
+def _quote_amounts(tool_calls: Sequence[TurnToolExecution]) -> list[float]:
+    """Compra, venda, máxima e mínima permitidas na frase, saídas da tool."""
+    found: list[float] = []
+    for item in _successful_quotes(tool_calls):
+        for key in _QUOTE_AMOUNT_KEYS:
+            parsed = _amount_from_tool(item.output_data.get(key))
+            if parsed is not None:
+                found.append(parsed)
+    return found
+
+
+def _amount_matches(quoted: float, allowed: Sequence[float]) -> bool:
+    """True se o valor da frase é um dos números retornados pela cotação."""
+    return any(abs(quoted - item) < 0.005 for item in allowed)
+
+
+def _format_brl_amount(value: float) -> str:
+    """Formata o fallback do guardrail no padrão R$ 5,82."""
+    formatted = f"{value:,.2f}"
+    return "R$ " + formatted.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _exchange_grounding_fallback(successful: Sequence[TurnToolExecution]) -> str:
+    """Frase segura quando a cotação do modelo não bate com o retorno da tool."""
+    if not successful:
+        return (
+            "No momento não consegui consultar a cotação atualizada em tempo real. "
+            "Podemos tentar novamente em instantes ou posso ajudar com outro assunto?"
+        )
+    data = successful[-1].output_data
+    bid = _amount_from_tool(data.get("bid"))
+    ask = _amount_from_tool(data.get("ask"))
+    if bid is None or ask is None:
+        return (
+            "No momento não consegui consultar a cotação atualizada em tempo real. "
+            "Podemos tentar novamente em instantes ou posso ajudar com outro assunto?"
+        )
+    name = str(data.get("name") or "moeda")
+    return (
+        f"A cotação atual de {name} é {_format_brl_amount(bid)} na compra e "
+        f"{_format_brl_amount(ask)} na venda. "
+        "Se quiser outra moeda ou falar sobre limite de crédito, é só dizer."
+    )
+
+
+def _credit_tools(tool_calls: Sequence[TurnToolExecution]) -> list[TurnToolExecution]:
+    """Consultas e pedidos de limite deste turno, com ou sem sucesso."""
+    return [item for item in tool_calls if item.tool_name in _CREDIT_TOOL_NAMES]
+
+
+def _credit_amounts(tool_calls: Sequence[TurnToolExecution]) -> list[float]:
+    """Valores em reais que a frase de crédito pode copiar do JSON da tool."""
+    found: list[float] = []
+    for item in _credit_tools(tool_calls):
+        for key in _CREDIT_AMOUNT_KEYS:
+            parsed = _amount_from_tool(item.output_data.get(key))
+            if parsed is not None:
+                found.append(parsed)
+    return found
+
+
+def _credit_grounding_fallback(tool_calls: Sequence[TurnToolExecution]) -> str:
+    """Frase segura quando o valor em reais não bate com a tool de crédito."""
+    tools = _credit_tools(tool_calls)
+    if not tools:
+        return (
+            "Para consultar ou alterar seu limite, preciso registrar a operação no sistema. "
+            "Posso verificar seu limite atual?"
+        )
+    data = tools[-1].output_data
+    status = str(data.get("status") or "")
+    current = _amount_from_tool(data.get("limite_atual"))
+    requested = _amount_from_tool(data.get("novo_limite_solicitado"))
+    ceiling = _amount_from_tool(data.get("limite_maximo_permitido"))
+    table_ceiling = _amount_from_tool(data.get("table_ceiling"))
+    if status == "aprovado" and (requested is not None or current is not None):
+        amount = current if current is not None else requested
+        return (
+            "Sua solicitação foi aprovada. "
+            f"Seu limite foi aumentado para {_format_brl_amount(float(amount))}."
+        )
+    if status == "rejeitado":
+        if data.get("above_table") and table_ceiling is not None:
+            return (
+                "Seu pedido foi rejeitado. "
+                f"O maior limite desta tabela é {_format_brl_amount(table_ceiling)}."
+            )
+        if ceiling is not None:
+            return (
+                "Seu pedido foi rejeitado. "
+                f"O limite máximo para o seu score atual é {_format_brl_amount(ceiling)}."
+            )
+        return "Seu pedido foi rejeitado."
+    if status == "invalid_value" and current is not None:
+        if data.get("detail") == "not_above_current":
+            return (
+                f"Seu limite atual de {_format_brl_amount(current)} já cobre ou supera o valor informado. "
+                "Para um aumento, peça um valor maior em reais."
+            )
+        return (
+            "Preciso de um valor numérico positivo em reais, maior do que o seu limite atual de "
+            f"{_format_brl_amount(current)}."
+        )
+    if status == "ok" and current is not None:
+        score = data.get("score_credito")
+        score_text = f" Seu score de crédito atual é {score}." if score is not None else ""
+        return (
+            f"Seu limite de crédito disponível é {_format_brl_amount(current)}.{score_text}"
+        )
+    return (
+        "Para consultar ou alterar seu limite, preciso registrar a operação no sistema. "
+        "Posso verificar seu limite atual?"
+    )
 
 
 def _find_tool(
@@ -173,23 +341,37 @@ def evaluate_output_guardrails(
 
     # 5. Especifico: Cambio (tool grounding)
     if agent_name == "exchange" and _MONETARY_QUOTE_RE.search(response_text):
-        exchange_tool = _find_tool(tools, "get_exchange_rate")
-        if exchange_tool is None or not exchange_tool.success:
+        successful_quotes = _successful_quotes(tools)
+        allowed_amounts = _quote_amounts(tools)
+        mismatched = [
+            value
+            for value in _quoted_brl_amounts(response_text)
+            if not _amount_matches(value, allowed_amounts)
+        ]
+        if not successful_quotes or mismatched:
+            missing_call = not successful_quotes
             violations.append(
                 GuardrailViolation(
                     rule_id="OUT_EXCHANGE_TOOL_GROUNDING",
                     severity="retry",
-                    reason="Resposta informa valor monetario de cotacao sem execucao bem-sucedida de get_exchange_rate.",
+                    reason=(
+                        "Resposta informa valor monetario de cotacao sem execucao bem-sucedida "
+                        "de get_exchange_rate."
+                        if missing_call
+                        else "Resposta informa valor em reais diferente do retorno de get_exchange_rate."
+                    ),
                     correction_hint=(
                         "Você não pode informar valores de cotação sem chamar primeiro a "
                         "ferramenta get_exchange_rate com sucesso."
+                        if missing_call
+                        else (
+                            "Copie exatamente os valores de compra, venda, máxima e mínima "
+                            "retornados por get_exchange_rate. Não invente outro valor em reais."
+                        )
                     ),
                 )
             )
-            fallback = (
-                "No momento não consegui consultar a cotação atualizada em tempo real. "
-                "Podemos tentar novamente em instantes ou posso ajudar com outro assunto?"
-            )
+            fallback = _exchange_grounding_fallback(successful_quotes)
 
     # 6. Especifico: Credito (tool grounding + coerencia de status)
     if agent_name == "credit":
@@ -252,25 +434,78 @@ def evaluate_output_guardrails(
                         else "Ótima notícia! Sua solicitação de aumento de limite foi aprovada."
                     )
 
-    # 7. Especifico: Entrevista (tool grounding)
-    if agent_name == "interview" and _INTERVIEW_SCORE_CLAIM_RE.search(normalized):
-        interview_tool = _find_tool(tools, "submit_credit_interview")
-        if interview_tool is None or not interview_tool.success:
-            violations.append(
-                GuardrailViolation(
-                    rule_id="OUT_INTERVIEW_TOOL_GROUNDING",
-                    severity="retry",
-                    reason="Resposta afirma novo score sem execucao de submit_credit_interview.",
-                    correction_hint=(
-                        "Chame a ferramenta submit_credit_interview com os 5 dados coletados "
-                        "antes de informar o novo score ao cliente."
-                    ),
+        quoted_amounts = _quoted_brl_amounts(response_text)
+        if quoted_amounts:
+            allowed_amounts = _credit_amounts(tools)
+            mismatched_amounts = [
+                value for value in quoted_amounts if not _amount_matches(value, allowed_amounts)
+            ]
+            if not _credit_tools(tools) or mismatched_amounts:
+                missing_credit_call = not _credit_tools(tools)
+                violations.append(
+                    GuardrailViolation(
+                        rule_id="OUT_CREDIT_TOOL_GROUNDING",
+                        severity="retry",
+                        reason=(
+                            "Resposta informa valor em reais sem consulta ou pedido de limite neste turno."
+                            if missing_credit_call
+                            else "Resposta informa valor em reais diferente do retorno da tool de crédito."
+                        ),
+                        correction_hint=(
+                            "Chame check_credit_limit ou request_credit_limit_increase antes de citar um valor."
+                            if missing_credit_call
+                            else (
+                                "Copie limite_atual, novo_limite_solicitado, limite_maximo_permitido "
+                                "ou table_ceiling do JSON. Não invente outro valor em reais."
+                            )
+                        ),
+                    )
                 )
-            )
-            fallback = (
-                "Preciso concluir o registro dos seus dados financeiros antes de atualizar seu score. "
-                "Vamos confirmar as informações pendentes?"
-            )
+                if fallback is None:
+                    fallback = _credit_grounding_fallback(tools)
+
+    # 7. Especifico: Entrevista (tool grounding)
+    if agent_name == "interview":
+        claim = _INTERVIEW_SCORE_CLAIM_RE.search(normalized)
+        if claim:
+            interview_tool = _find_tool(tools, "submit_credit_interview")
+            claimed_scores = [int(number) for number in re.findall(r"\d{1,4}", claim.group(0))]
+            if interview_tool is None or not interview_tool.success:
+                violations.append(
+                    GuardrailViolation(
+                        rule_id="OUT_INTERVIEW_TOOL_GROUNDING",
+                        severity="retry",
+                        reason="Resposta afirma novo score sem execucao de submit_credit_interview.",
+                        correction_hint=(
+                            "Chame a ferramenta submit_credit_interview com os 5 dados coletados "
+                            "antes de informar o novo score ao cliente."
+                        ),
+                    )
+                )
+                fallback = (
+                    "Preciso concluir o registro dos seus dados financeiros antes de atualizar seu score. "
+                    "Vamos confirmar as informações pendentes?"
+                )
+            else:
+                actual_score = interview_tool.output_data.get("score_credito")
+                if (
+                    claimed_scores
+                    and isinstance(actual_score, int)
+                    and claimed_scores[-1] != actual_score
+                ):
+                    violations.append(
+                        GuardrailViolation(
+                            rule_id="OUT_INTERVIEW_TOOL_GROUNDING",
+                            severity="retry",
+                            reason=(
+                                "Resposta informa score diferente do retorno de submit_credit_interview."
+                            ),
+                            correction_hint=(
+                                f"O score real é {actual_score}. Copie score_credito do JSON. Não invente outro."
+                            ),
+                        )
+                    )
+                    fallback = f"Atualizei seu perfil. Seu novo score é {actual_score}."
 
     if violations:
         return GuardrailResult(

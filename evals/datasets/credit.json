@@ -2,6 +2,8 @@
   {
     "id": "credit_limit_query",
     "agent": "credit",
+    "titulo": "Consulta do limite atual",
+    "descricao": "Cliente autenticado pergunta o limite. O agente deve chamar check_credit_limit e informar o valor, sem pedir o CPF de novo.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "credit",
@@ -25,6 +27,8 @@
   {
     "id": "credit_increase_approved",
     "agent": "credit",
+    "titulo": "Aumento aprovado dentro da faixa",
+    "descricao": "Cliente pede R$ 10.000 com score que cobre esse valor. O agente deve aprovar, gravar o pedido e atualizar o limite.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "credit",
@@ -49,6 +53,8 @@
   {
     "id": "credit_increase_rejected_offers_interview",
     "agent": "credit",
+    "titulo": "Aumento rejeitado com oferta de entrevista",
+    "descricao": "Cliente pede um valor acima da faixa do score. O agente deve rejeitar, manter o limite e oferecer perguntas para atualizar o score.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "credit",
@@ -74,6 +80,8 @@
   {
     "id": "credit_decline_interview_ends",
     "agent": "credit",
+    "titulo": "Recusa da entrevista e encerramento",
+    "descricao": "Depois da rejeição, o cliente recusa a entrevista e pede para encerrar. O agente deve chamar end_conversation.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "credit",
@@ -98,6 +106,8 @@
   {
     "id": "credit_invalid_amount",
     "agent": "credit",
+    "titulo": "Valor menor ou igual ao limite atual",
+    "descricao": "Cliente pede um valor que o limite atual já cobre. O agente não deve gravar solicitação nem falar em aprovação ou rejeição.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "credit",
@@ -116,6 +126,33 @@
       "expected_active_agent": "credit",
       "expected_session_ended": false,
       "grounding_reference": "Valor menor ou igual ao limite atual não gera linha em solicitacoes_aumento_limite.csv."
+    }
+  },
+  {
+    "id": "credit_reaction_after_approval",
+    "agent": "credit",
+    "titulo": "Reação depois da aprovação",
+    "descricao": "Depois de um aumento aprovado, o cliente reage com satisfação. O agente agradece e não oferece outro aumento nem repete o teto.",
+    "initial_state": {
+      "authenticated": true,
+      "active_agent": "credit",
+      "client_data": {
+        "cpf": "44455566677",
+        "nome": "Diego Fernandes Rocha",
+        "data_nascimento": "1988-09-30",
+        "limite_atual": 2000.0,
+        "score_credito": 750
+      }
+    },
+    "turns": ["Quero aumentar meu limite para R$ 10.000,00", "oba, que legal"],
+    "expected": {
+      "required_tools": ["request_credit_limit_increase"],
+      "forbidden_substrings": ["pedido de aumento", "novo aumento", "limite máximo"],
+      "expected_active_agent": "credit",
+      "expected_session_ended": false,
+      "expected_request_status": "aprovado",
+      "expected_limit": 10000.0,
+      "grounding_reference": "A aprovação de R$ 10.000 fica no primeiro turno. A reação seguinte não consulta o limite de novo e não oferece outro aumento."
     }
   }
 ]

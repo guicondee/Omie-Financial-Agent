@@ -24,11 +24,17 @@ def end_conversation(reason: str = "user_requested") -> str:
     )
 
 
-def assistant_message(content: str, tool_names: list[str] | None = None) -> AIMessage:
-    """Mensagem ao cliente com o nome das tools usadas, para os evals lerem o turno."""
+def assistant_message(
+    content: str,
+    tool_names: list[str] | None = None,
+    tool_results: list[dict[str, Any]] | None = None,
+) -> AIMessage:
+    """Mensagem ao cliente com o nome e o retorno das tools, para os evals e o juiz."""
     metadata: dict[str, Any] = {}
     if tool_names:
         metadata["tool_names"] = list(tool_names)
+    if tool_results:
+        metadata["tool_results"] = list(tool_results)
     return AIMessage(content=content, response_metadata=metadata)
 
 

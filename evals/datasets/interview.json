@@ -2,6 +2,8 @@
   {
     "id": "interview_complete_profile_score_650",
     "agent": "interview",
+    "titulo": "Perfil completo e score 650",
+    "descricao": "O cliente informa renda, emprego, despesas, dependentes e dívidas na mesma fala. A entrevista grava o score 650 e devolve o pedido de R$ 5.000 ao crédito.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "interview",
@@ -29,6 +31,8 @@
   {
     "id": "interview_synonym_autonomo",
     "agent": "interview",
+    "titulo": "Sinônimo MEI vira autônomo",
+    "descricao": "O cliente diz que é MEI. A entrevista normaliza o emprego para autônomo, calcula o score em Python e só então informa o número.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "interview",
@@ -54,6 +58,8 @@
   {
     "id": "interview_cancel_by_end",
     "agent": "interview",
+    "titulo": "Desistência no meio não altera o score",
+    "descricao": "O cliente informa só a renda e depois pede para encerrar. A entrevista encerra sem gravar um score novo.",
     "initial_state": {
       "authenticated": true,
       "active_agent": "interview",

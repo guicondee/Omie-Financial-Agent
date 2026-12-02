@@ -1,6 +1,6 @@
 """Leitura de valores falados na entrevista, sem escalar dependentes."""
 
-from src.agents.interview_agent import InterviewAnswers, absorb_interview_answer
+from src.agents.interview.rules import InterviewAnswers, absorb_interview_answer
 
 
 def test_interview_reads_mil_for_income_and_keeps_dependents() -> None:

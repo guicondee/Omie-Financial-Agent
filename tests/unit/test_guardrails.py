@@ -146,9 +146,30 @@ def test_output_guardrail_blocks_exchange_and_credit_hallucination_without_tool(
         "exchange",
         "O dólar hoje está R$ 5,90 para compra.",
         exchange_state,
-        turn_tool_calls=[TurnToolExecution(tool_name="get_exchange_rate", success=True)],
+        turn_tool_calls=[
+            TurnToolExecution(
+                tool_name="get_exchange_rate",
+                success=True,
+                output_data={"status": "ok", "bid": 5.90, "ask": 5.91, "high": 5.95, "low": 5.80},
+            )
+        ],
     )
     assert ex_ok.allowed is True
+
+    ex_mismatch = run_output_guardrails(
+        "exchange",
+        "O dólar hoje está R$ 5,90 para compra.",
+        exchange_state,
+        turn_tool_calls=[
+            TurnToolExecution(
+                tool_name="get_exchange_rate",
+                success=True,
+                output_data={"status": "ok", "bid": 5.82, "ask": 5.84, "high": 5.88, "low": 5.70},
+            )
+        ],
+    )
+    assert ex_mismatch.allowed is False
+    assert ex_mismatch.violations[0].rule_id == "OUT_EXCHANGE_TOOL_GROUNDING"
 
     credit_state = _auth_state("credit")
     cr_res = run_output_guardrails(
@@ -165,6 +186,35 @@ def test_output_guardrail_blocks_exchange_and_credit_hallucination_without_tool(
     )
     assert cr_res.allowed is False
     assert cr_res.violations[0].rule_id == "OUT_CREDIT_TOOL_GROUNDING"
+
+    credit_amount = run_output_guardrails(
+        "credit",
+        "Seu limite de crédito disponível é R$ 3.000,00.",
+        credit_state,
+        turn_tool_calls=[
+            TurnToolExecution(
+                tool_name="check_credit_limit",
+                output_data={"status": "ok", "limite_atual": 3000.0, "score_credito": 450},
+                success=True,
+            )
+        ],
+    )
+    assert credit_amount.allowed is True
+
+    credit_mismatch = run_output_guardrails(
+        "credit",
+        "Seu limite de crédito disponível é R$ 9.000,00.",
+        credit_state,
+        turn_tool_calls=[
+            TurnToolExecution(
+                tool_name="check_credit_limit",
+                output_data={"status": "ok", "limite_atual": 3000.0, "score_credito": 450},
+                success=True,
+            )
+        ],
+    )
+    assert credit_mismatch.allowed is False
+    assert credit_mismatch.violations[0].rule_id == "OUT_CREDIT_TOOL_GROUNDING"
 
 
 def test_output_guardrail_blocks_triage_account_enumeration() -> None:

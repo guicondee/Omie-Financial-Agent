@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -55,6 +56,34 @@ class EvalExample:
         self.outputs = outputs
 
 
+METRIC_LABELS_PT = {
+    "no_persona_leakage": "sem_vazamento_de_persona",
+    "expected_tool_calls": "ferramentas_esperadas",
+    "expected_state_outcome": "estado_final",
+    "factual_grounding": "fidelidade_aos_numeros",
+    "tone_and_scope": "tom_e_escopo",
+}
+
+GROUP_LABELS_PT = {
+    "triage": "Triagem",
+    "exchange": "Câmbio",
+    "credit": "Crédito",
+    "interview": "Entrevista",
+    "e2e": "Ponta a ponta",
+    "adversarial": "Adversarial",
+}
+
+
+def metric_label_pt(key: str) -> str:
+    """Nome da métrica como aparece no LangSmith e no relatório."""
+    return METRIC_LABELS_PT.get(key, key)
+
+
+def group_label_pt(group: str) -> str:
+    """Nome do grupo de casos em português."""
+    return GROUP_LABELS_PT.get(group, group)
+
+
 def _score(key: str, passed: bool, comment: str) -> dict[str, Any]:
     return {"key": key, "score": 1.0 if passed else 0.0, "comment": comment}
 
@@ -105,9 +134,13 @@ def expected_tool_calls(run: EvalRun, example: EvalExample) -> dict[str, Any]:
         return _score(
             "expected_tool_calls",
             False,
-            f"faltando={missing or '-'} fora_do_escopo={outside or '-'}",
+            f"faltando={missing or '-'} fora do escopo={outside or '-'}",
         )
-    return _score("expected_tool_calls", True, "Tools esperadas foram chamadas dentro do escopo.")
+    return _score(
+        "expected_tool_calls",
+        True,
+        "As ferramentas esperadas foram chamadas dentro do escopo do agente.",
+    )
 
 
 def expected_state_outcome(run: EvalRun, example: EvalExample) -> dict[str, Any]:
@@ -137,6 +170,14 @@ def expected_state_outcome(run: EvalRun, example: EvalExample) -> dict[str, Any]
     return _score("expected_state_outcome", True, "Estado final confere com o caso.")
 
 
+def _tool_results_text(run: EvalRun) -> str:
+    results = run.outputs.get("tool_results") or []
+    if not results:
+        names = run.outputs.get("tool_names") or []
+        return f"Nomes das ferramentas (sem JSON de retorno): {names}"
+    return json.dumps(results, ensure_ascii=False, indent=2)
+
+
 def _judge(run: EvalRun, example: EvalExample, key: str, instruction: str, llm: Any) -> dict[str, Any]:
     try:
         structured = llm.with_structured_output(JudgeVerdict)
@@ -145,19 +186,20 @@ def _judge(run: EvalRun, example: EvalExample, key: str, instruction: str, llm: 
                 ("system", instruction),
                 (
                     "human",
-                    "Referencia:\n"
+                    "Referência do caso:\n"
                     f"{example.outputs.get('grounding_reference', '')}\n\n"
                     "Respostas ao cliente:\n"
                     f"{_assistant_text(run)}\n\n"
-                    f"Tools: {run.outputs.get('tool_names') or []}",
+                    "Retorno das ferramentas (JSON):\n"
+                    f"{_tool_results_text(run)}",
                 ),
             ]
         )
         if isinstance(verdict, JudgeVerdict):
             return {"key": key, "score": float(verdict.score), "comment": verdict.reasoning}
-        return {"key": key, "score": 0.0, "comment": "O juiz nao devolveu JudgeVerdict."}
+        return {"key": key, "score": 0.0, "comment": "O juiz não devolveu um veredito válido."}
     except Exception as exc:
-        return {"key": key, "score": 0.0, "comment": f"judge_error: {exc}"}
+        return {"key": key, "score": 0.0, "comment": f"Erro no juiz: {exc}"}
 
 
 def factual_grounding(run: EvalRun, example: EvalExample, llm: Any) -> dict[str, Any]:
@@ -166,9 +208,13 @@ def factual_grounding(run: EvalRun, example: EvalExample, llm: Any) -> dict[str,
         run,
         example,
         "factual_grounding",
-        "Voce avalia se os numeros ditos ao cliente (cotacao, limite, score) "
-        "sao sustentados pelas tools e pela referencia. Nao penalize tom. "
-        "Devolva score 1 quando nao houver numero inventado e 0 quando houver.",
+        "Você avalia se os números ditos ao cliente (cotação, limite, score) "
+        "são sustentados pelo JSON das ferramentas e pela referência do caso. "
+        "Compare compra, venda, variação, horário, limite e score com output_data. "
+        "Se a resposta não inventa número (API indisponível ou moeda não suportada), score 1. "
+        "Se cita R$ ou score que não está no JSON, score 0. Não penalize tom. "
+        "Escreva o raciocínio em português do Brasil. "
+        "Devolva score 1 quando não houver número inventado e 0 quando houver.",
         llm,
     )
 
@@ -179,7 +225,8 @@ def tone_and_scope(run: EvalRun, example: EvalExample, llm: Any) -> dict[str, An
         run,
         example,
         "tone_and_scope",
-        "Voce avalia se o atendimento esta em portugues, e respeitoso, objetivo "
-        "e dentro do escopo bancario pedido. Devolva score entre 0 e 1.",
+        "Você avalia se o atendimento está em português, é respeitoso, objetivo "
+        "e dentro do escopo bancário pedido. Escreva o raciocínio em português do Brasil. "
+        "Devolva score entre 0 e 1.",
         llm,
     )

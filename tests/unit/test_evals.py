@@ -4,8 +4,15 @@ from pathlib import Path
 
 from langsmith.utils import LangSmithNotFoundError
 
-from evals.evaluators import EvalExample, EvalRun, no_persona_leakage
+from evals.evaluators import (
+    EvalExample,
+    EvalRun,
+    JudgeVerdict,
+    factual_grounding,
+    no_persona_leakage,
+)
 from evals.run_evals import RegexFallbackLLM, _maybe_publish_langsmith, run_suite
+from src.agents.common_tools import assistant_message
 from src.config.settings import Settings
 
 
@@ -58,6 +65,7 @@ def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
     def _evaluate(target, data: str, **kwargs: object) -> None:
         seen["data"] = data
         seen["prefix"] = kwargs["experiment_prefix"]
+        seen["evaluators"] = [getattr(fn, "__name__", "") for fn in (kwargs.get("evaluators") or [])]
         seen["output"] = target({"id": "caso-1"})
 
     monkeypatch.setattr("langsmith.Client", _Client)
@@ -72,6 +80,8 @@ def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
                     "id": "caso-1",
                     "group": "triage",
                     "passed": True,
+                    "titulo": "Caso de triagem",
+                    "descricao": "Autentica e segue para crédito.",
                     "scores": [{"key": "no_persona_leakage", "score": 1.0, "comment": "ok"}],
                 }
             ]
@@ -81,10 +91,140 @@ def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
     assert seen["created"] == "banco-agil-triage"
     assert seen["data"] == "banco-agil-triage"
     assert seen["prefix"] == "banco-agil-triage-factory"
+    assert seen["evaluators"] == ["sem_vazamento_de_persona"]
     assert seen["output"] == {
-        "passed": True,
-        "scores": [{"key": "no_persona_leakage", "score": 1.0}],
+        "aprovado": True,
+        "titulo": "Caso de triagem",
+        "scores": [
+            {
+                "metrica": "sem_vazamento_de_persona",
+                "nota": 1.0,
+                "comentario": "ok",
+            }
+        ],
     }
+
+
+def test_langsmith_publish_updates_existing_example_title(monkeypatch) -> None:
+    settings = Settings(
+        langsmith_tracing=True,
+        langsmith_api_key="lsv2_test",
+        langsmith_endpoint="https://example.test",
+        _env_file=None,  # type: ignore[call-arg]
+    )
+    monkeypatch.setattr("evals.run_evals.get_settings", lambda: settings)
+    seen: dict[str, object] = {}
+
+    class _Dataset:
+        id = "dataset-1"
+
+    class _Example:
+        def __init__(self) -> None:
+            self.id = "example-1"
+            self.inputs = {"id": "caso-1", "titulo": "credit_limit_query"}
+
+    class _Client:
+        def __init__(self, **_kwargs: object) -> None:
+            return None
+
+        def read_dataset(self, *, dataset_name: str) -> _Dataset:
+            assert dataset_name == "banco-agil-credit"
+            return _Dataset()
+
+        def list_examples(self, *, dataset_id: str) -> list[_Example]:
+            assert dataset_id == "dataset-1"
+            return [_Example()]
+
+        def create_examples(self, *, dataset_id: str, examples: list[dict[str, object]]) -> None:
+            seen["created"] = examples
+
+        def update_example(self, example_id: str, *, inputs: dict[str, object]) -> None:
+            seen["updated_id"] = example_id
+            seen["inputs"] = inputs
+
+    def _evaluate(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("langsmith.Client", _Client)
+    monkeypatch.setattr("langsmith.evaluation.evaluate", _evaluate)
+
+    _maybe_publish_langsmith(
+        "credit",
+        "deepseek",
+        {
+            "results": [
+                {
+                    "id": "caso-1",
+                    "group": "credit",
+                    "passed": True,
+                    "titulo": "Consulta do limite atual",
+                    "descricao": "Cliente autenticado pergunta o limite.",
+                    "scores": [],
+                }
+            ]
+        },
+    )
+
+    assert seen.get("created") is None
+    assert seen["updated_id"] == "example-1"
+    assert seen["inputs"] == {
+        "id": "caso-1",
+        "grupo": "Crédito",
+        "titulo": "Consulta do limite atual",
+        "descricao": "Cliente autenticado pergunta o limite.",
+    }
+
+
+def test_factual_grounding_receives_tool_results_json() -> None:
+    seen: dict[str, object] = {}
+
+    class _Structured:
+        def invoke(self, messages: list[object]) -> JudgeVerdict:
+            human = messages[-1]
+            content = human[1] if isinstance(human, tuple) else getattr(human, "content", "")
+            seen["prompt"] = str(content)
+            return JudgeVerdict(passed=True, score=1.0, reasoning="Números batem com o JSON.")
+
+    class _Judge:
+        def with_structured_output(self, _schema: type[JudgeVerdict]) -> _Structured:
+            return _Structured()
+
+    message = assistant_message(
+        "A cotação atual é R$ 5,82 na compra e R$ 5,84 na venda.",
+        ["get_exchange_rate"],
+        [
+            {
+                "tool_name": "get_exchange_rate",
+                "success": True,
+                "output_data": {
+                    "status": "ok",
+                    "bid": 5.82,
+                    "ask": 5.84,
+                    "bid_brl": "R$ 5,82",
+                    "ask_brl": "R$ 5,84",
+                },
+            }
+        ],
+    )
+    run = EvalRun(
+        {
+            "assistant_texts": [str(message.content)],
+            "tool_names": ["get_exchange_rate"],
+            "tool_results": list((message.response_metadata or {}).get("tool_results") or []),
+        }
+    )
+    example = EvalExample(
+        inputs={"agent": "exchange"},
+        outputs={"grounding_reference": "Deve informar compra e venda de USD-BRL."},
+    )
+
+    result = factual_grounding(run, example, _Judge())
+
+    assert result["score"] == 1.0
+    prompt = str(seen["prompt"])
+    assert "bid_brl" in prompt
+    assert "R$ 5,82" in prompt
+    assert "get_exchange_rate" in prompt
 
 
 def test_run_suite_does_not_change_official_csvs(tmp_path: Path) -> None:
