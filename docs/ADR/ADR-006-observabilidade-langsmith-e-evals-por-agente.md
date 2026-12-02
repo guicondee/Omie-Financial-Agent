@@ -3,6 +3,7 @@
 - **Status:** Aceito
 - **Data:** 2026-11-29
 - **Atualização:** 2026-11-30 — O runner `uv run python -m evals.run_evals` executa os datasets em CSV temporário e marca cada turno com `source:eval`. O experimento no LangSmith registra a nota dessa execução. O Studio continua separado, via `uv run langgraph dev`, sem o Postgres do chat.
+- **Atualização:** 2026-12-01 — Os casos de `evals/datasets/credit.json` têm `titulo` e `descricao` em português, e esses campos vão para o LangSmith junto com `grupo` (em português). Ao publicar, os exemplos que já existem no dataset recebem `titulo`, `descricao` e `grupo` novos com `update_example`, sem criar duplicatas. O runner tem um modelo offline para os casos de crédito e de câmbio, para validar a execução sem chamar o provedor. `--offline-only` só desliga o juiz: se a chave do provedor estiver no `.env`, o agente ainda chama o modelo.
 - **Decisores:** Equipe Banco Ágil
 
 ---
@@ -27,13 +28,13 @@ Adotaremos **LangSmith** como plataforma de observabilidade e avaliação, combi
 2. **Proteção de PII nos traces (boas práticas bancárias / LGPD):**
    - Configuraremos um `anonymizer` no cliente LangSmith (`langsmith.anonymizer.create_anonymizer`) aplicando regex para mascarar CPFs (formatados ou 11 dígitos) como `***.***.***-**` antes do envio dos payloads de trace.
 3. **Evals híbridos por agente em `evals/` (zero biblioteca externa extra):**
-   - **Evaluators determinísticos (Python puro, custo zero):**
-     - `no_persona_leakage` — garante que nenhuma resposta cita nomes internos de agentes ou termos de handoff.
-     - `expected_tool_calls` — verifica se as tools esperadas foram invocadas com argumentos coerentes.
-     - `expected_state_outcome` — verifica estado final (`authenticated`, `active_agent`, `session_ended`, `auth_attempts`).
+   - **Evaluators determinísticos (Python puro, custo zero).** No LangSmith a coluna sai em português:
+     - `no_persona_leakage` → `sem_vazamento_de_persona` — nenhuma resposta cita nomes internos de agentes ou termos de handoff.
+     - `expected_tool_calls` → `ferramentas_esperadas` — as tools esperadas foram invocadas dentro do escopo.
+     - `expected_state_outcome` → `estado_final` — `authenticated`, `active_agent`, `session_ended`, `auth_attempts`.
    - **Evaluators qualitativos (LLM-as-a-Judge via `LLM Factory` + Pydantic `with_structured_output`):**
-     - `factual_grounding` — valida se valores numéricos apresentados ao cliente (cotação, limite, score) correspondem fielmente ao retorno das tools.
-     - `tone_and_scope` — valida tom respeitoso/objetivo, ausência de repetições desnecessárias e aderência ao escopo do agente.
+     - `factual_grounding` → `fidelidade_aos_numeros` — compara cotação, limite e score da frase com o JSON em `tool_results` (não só com a lista de nomes).
+     - `tone_and_scope` → `tom_e_escopo` — tom respeitoso/objetivo, português e aderência ao escopo do agente. O raciocínio do juiz sai em português.
    - **Datasets versionados no repositório (`evals/datasets/`):** um dataset por agente (`triage.json`, `exchange.json`, `credit.json`, `interview.json`) mais cenários multiagente (`e2e_handoffs.json`), executáveis via `uv run python -m evals.run_evals --agent <nome|all>`. Sem `--provider`, a factory resolve DeepSeek e, na ausência da chave, Gemini. `--provider deepseek|google` força o provedor e exige a chave correspondente.
 4. **LangGraph Studio para inspeção local do grafo:**
    - `langgraph.json` aponta para `src/agents/graph.py:graph`.
@@ -61,6 +62,7 @@ Adotaremos **LangSmith** como plataforma de observabilidade e avaliação, combi
 - **Comparabilidade direta entre modelos:** permite rodar o mesmo dataset com `--provider google` e `--provider deepseek` e comparar acurácia, latência e custo no LangSmith.
 - **Privacidade por padrão:** CPFs são mascarados antes de sair do ambiente local para a telemetria.
 - **Evolução incremental:** cada agente entregue nos Passos 1 a 4 já nasce acompanhado do seu dataset de evals.
+- **Leitura no LangSmith em português:** cada caso aparece com o título e a descrição escritos para o time do Banco Ágil, o que facilita localizar um caso ao comparar execuções.
 
 ### Negativas / Trade-offs
 - Evals com LLM-as-a-Judge consomem tokens reais da API (Google/DeepSeek) e, portanto, são executados sob demanda (`evals.run_evals`), separados da suíte rápida e offline `pytest`.

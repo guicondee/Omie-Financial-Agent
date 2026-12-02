@@ -10,7 +10,7 @@ O chat usa DeepSeek quando `DEEPSEEK_API_KEY` existe. Sem essa chave, usa Gemini
 
 ## 2. Arquitetura
 
-Um `StateGraph` do LangGraph conduz a conversa. A triagem interpreta a frase com saída estruturada e conduz CPF, data e intenção em Python, com pausa em `interrupt()`. Crédito, entrevista e câmbio decidem a regra de negócio em Python e devolvem o texto já conferido.
+Um `StateGraph` do LangGraph conduz a conversa. A triagem interpreta a frase com saída estruturada e conduz CPF, data e intenção em Python, com pausa em `interrupt()`. Câmbio e crédito são ReAct: o modelo escolhe a tool e o Python executa a regra. A entrevista decide a coleta e o score em Python.
 
 ```mermaid
 flowchart TD
@@ -32,9 +32,9 @@ Os ADRs em `docs/ADR/` e as specs em `docs/specs/` registram essas decisões.
 ## 3. Funcionalidades
 
 - **Triagem.** Saúda, pede CPF e data, confere `data/clientes.csv` e permite no máximo 3 erros seguidos. A intenção antecipada já encaminha para crédito ou câmbio sem dizer que houve troca.
-- **Crédito.** Informa o limite e o score. O pedido de aumento grava `solicitacoes_aumento_limite.csv`, compara com `score_limite.csv` e fecha como `aprovado` ou `rejeitado`. Aprovação também atualiza `limite_atual`. Valor inválido não gera linha. Um CPF de outra pessoa é bloqueado.
-- **Entrevista.** Depois da rejeição, coleta renda, emprego, despesas, dependentes e dívidas. O score de 0 a 1000 é calculado em Python, gravado no CSV, e o crédito reanalisa o pedido no mesmo turno.
-- **Câmbio.** Consulta a AwesomeAPI e informa compra, venda e variação. Se a API falha, o chat avisa e não inventa valor.
+- **Crédito.** O modelo chama `check_credit_limit` ou `request_credit_limit_increase`. O Python grava `solicitacoes_aumento_limite.csv`, compara com `score_limite.csv` e fecha como `aprovado` ou `rejeitado`. Aprovação atualiza `limite_atual`. Valor inválido não gera linha. A frase só repete um valor do JSON. Um CPF de outra pessoa é bloqueado.
+- **Entrevista.** Depois da rejeição, coleta renda, emprego, despesas, dependentes e dívidas. O score de 0 a 1000 é calculado em Python, gravado no CSV, e o crédito reanalisa o pedido no mesmo turno sem esperar o modelo.
+- **Câmbio.** O modelo chama `get_exchange_rate`. A AwesomeAPI devolve compra, venda e variação. Se a API falha, o chat avisa e não inventa valor. Pedido de limite ou de saída vira tool e o nó troca de agente ou encerra.
 - **Encerramento.** Os quatro fluxos encerram a sessão quando o cliente pede para sair.
 - **Guardrails.** Cada turno passa por regras de entrada e de saída: tamanho, injeção de prompt, sessão, IDOR, vazamento de nome interno e número sem ferramenta.
 - **Chat.** O Streamlit mostra a resposta palavra por palavra, depois da aprovação do texto. A barra lateral mostra provedor, modelo, thread, agente, autenticação, breakpoint e os três CSVs.
@@ -42,7 +42,7 @@ Os ADRs em `docs/ADR/` e as specs em `docs/specs/` registram essas decisões.
 ## 4. Desafios e como foram resolvidos
 
 - **O modelo flash rejeita `tool_choice` no modo thinking.** A extração estruturada da triagem quebrava com HTTP 400. A factory do DeepSeek envia `thinking` desligado.
-- **Número de limite e de cotação não pode ser alucinado.** Crédito, entrevista e câmbio calculam ou consultam em Python e só então escrevem a frase. O guardrail de saída exige a tool correspondente.
+- **Número de limite e de cotação não pode ser alucinado.** Câmbio e crédito escolhem a tool; a entrevista calcula o score em Python. O guardrail só deixa passar um `R$` que esteja no JSON da tool daquele turno. O juiz do eval compara a frase com esse mesmo JSON.
 - **Retomar a triagem reexecutava o modelo.** A pausa ficou num nó separado, `triage_wait`, que só chama `interrupt()`.
 - **"Sim" depois da oferta de aumento repetia o limite.** A confirmação curta, quando a resposta anterior ofereceu o aumento, passa a pedir o novo valor.
 - **Dois pedidos no mesmo segundo reabriam o registro antigo.** A atualização de status grava o último pedido daquele horário, e o timestamp tem microssegundos.

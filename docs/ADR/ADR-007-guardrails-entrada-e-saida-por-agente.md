@@ -3,6 +3,7 @@
 - **Status:** Aceito
 - **Data:** 2026-11-29
 - **Atualização:** 2026-11-30 — Triagem, Crédito, Entrevista e Câmbio entregam a resposta por `execute_with_output_retry` com um retry da factory. Sem violação, o modelo não é chamado de novo.
+- **Atualização:** 2026-12-01 — No câmbio e no crédito, o retry de saída é outra volta do mesmo modelo com as tools ainda ligadas. O guardrail recusa `R$` que não esteja no JSON da tool do turno. As tools chamadas no retry entram no metadata da mensagem final, para que evals e juiz vejam a consulta.
 - **Decisores:** Equipe Banco Ágil
 
 ---
@@ -28,12 +29,12 @@ Adotaremos o padrão **Guardrail Sandwich (Input Guardrail → Agente → Output
    - Zero bibliotecas externas adicionais necessárias.
 2. **Integração limpa via middleware/wrapper (`src/guardrails/`) compatível com `interrupt()`:**
    - Cada agente (`triage`, `exchange`, `credit`, `interview`) utiliza `run_input_guardrails(agent_name, user_text, state)` antes do processamento e `run_output_guardrails(agent_name, response_text, state, turn_tool_calls)` antes de entregar a resposta final ao cliente.
-   - Mantém o `StateGraph` enxuto e funciona uniformemente tanto nos nós agênticos ReAct quanto nos passos com `interrupt()` da Triagem.
+   - Mantém o `StateGraph` enxuto e cobre o loop ReAct do câmbio e do crédito, o nó em Python da entrevista e os passos com `interrupt()` da triagem.
 3. **Política de ação em violações:**
    - **Input Guardrail violado:** bloqueia imediatamente antes de invocar o LLM, registra evento de segurança no log estruturado + trace LangSmith (`guardrail:input_blocked`) e retorna uma resposta educada mantendo o cliente dentro do escopo do Banco Ágil.
    - **Output Guardrail violado:** realiza **1 retry corretivo** no LLM passando o motivo específico da violação como instrução interna corretiva (ex.: reescrever sem mencionar nomes internos de agentes ou executar a tool obrigatória); caso a violação persista após o retry, aplica um **fallback seguro determinístico** e registra o evento (`guardrail:output_fallback`).
 4. **Defesa anti-IDOR estrutural:**
-   - Além da detecção no Input Guardrail de tentativas de consultar CPF de terceiros, nenhuma tool pós-autenticação (`check_credit_limit`, `request_credit_limit_increase`, `submit_credit_interview`) aceita `cpf` como argumento do LLM — o CPF é sempre injetado exclusivamente a partir do estado autenticado (`client_data["cpf"]`).
+   - Além da detecção no Input Guardrail de tentativas de consultar CPF de terceiros, nenhuma tool pós-autenticação (`check_credit_limit`, `request_credit_limit_increase`) aceita `cpf` como argumento do LLM — o CPF é sempre injetado exclusivamente a partir do estado autenticado (`client_data["cpf"]`). A entrevista não tem tool exposta ao modelo.
 5. **Instrumentação no LangSmith:**
    - Os executores de guardrail são decorados com `@traceable(name="guardrail:input")` e `@traceable(name="guardrail:output")`, dando visibilidade total de bloqueios, retries e fallbacks no dashboard de observabilidade.
 
@@ -59,11 +60,12 @@ Adotaremos o padrão **Guardrail Sandwich (Input Guardrail → Agente → Output
 
 ### Positivas
 - **Segurança em profundidade:** proteção determinística contra prompt injection, bypass de autenticação, IDOR, enumeração de conta, vazamento de persona e alucinação sem tool.
-- **Sem aumento de latência no fluxo feliz:** guardrails rodam em poucos milissegundos sem tokens extras; o retry ocorre apenas no caso raro de violação real.
+- **Sem aumento de latência quando a primeira frase passa:** guardrails rodam em poucos milissegundos sem tokens extras; o retry ocorre apenas em violação real.
 - **Alta testabilidade:** todas as regras de entrada e saída são funções puras testáveis via `pytest` e validadas por casos adversariais (*red-teaming*) nos Evals (`SPEC-006`).
 
 ### Negativas / Trade-offs
 - Regras baseadas em regex para prompt injection exigem curadoria cuidadosa para evitar falsos positivos em mensagens legítimas (mitigado com padrões precisos e cobertura de testes unitários de falsos positivos).
+- **Latência no retry de `R$`:** no câmbio e no crédito, a primeira frase que cita um valor sem tool é recusada e exige outra volta do modelo. Em um trace real, o primeiro rascunho foi recusado, o retry com tools passou e o turno ficou mais lento. A alternativa de reduzir isso é o prompt pedir a tool antes de citar valor, o que ainda não foi feito.
 
 ---
 

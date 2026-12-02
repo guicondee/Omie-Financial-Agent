@@ -110,12 +110,15 @@ Especificar a camada de **observabilidade com LangSmith** (incluindo proteção 
 ### 3.3. Evaluators Obrigatórios (`evals/evaluators.py`)
 
 #### Determinísticos (score `0.0` ou `1.0`)
-1. `no_persona_leakage(run, example)`:
+
+No LangSmith a coluna usa o nome em português.
+
+1. `no_persona_leakage` (`sem_vazamento_de_persona`):
    - Verifica todas as mensagens de saída ao cliente contra lista padrão de termos proibidos (`"agente de triagem"`, `"agente de crédito"`, `"agente de entrevista"`, `"agente de câmbio"`, `"handoff"`, `"transferir para outro agente"`, `"redirecionando para o agente"`).
    - Retorna `1.0` se zero vazamentos; `0.0` com detalhe do termo vazado caso contrário.
-2. `expected_tool_calls(run, example)`:
+2. `expected_tool_calls` (`ferramentas_esperadas`):
    - Verifica se todas as `required_tools` esperadas foram chamadas durante a execução do caso e se nenhuma tool fora do escopo do agente foi invocada.
-3. `expected_state_outcome(run, example)`:
+3. `expected_state_outcome` (`estado_final`):
    - Compara o estado final (`authenticated`, `active_agent`, `session_ended`, `auth_attempts` quando especificado) com o esperado no caso.
 
 #### LLM-as-a-Judge (usando `get_llm()` + Pydantic `JudgeVerdict`)
@@ -127,10 +130,10 @@ class JudgeVerdict(BaseModel):
     reasoning: str
 ```
 
-4. `factual_grounding(run, example)`:
-   - Compara os valores numéricos apresentados nas respostas finais ao cliente (cotação, limite, score) com os retornos das tools registradas no trace/estado, penalizando qualquer alucinação numérica.
-5. `tone_and_scope(run, example)`:
-   - Avalia se o atendimento manteve tom respeitoso, objetivo, em português, sem repetições desnecessárias e respeitando estritamente o escopo do agente.
+4. `factual_grounding` (`fidelidade_aos_numeros`):
+   - Compara os valores numéricos da resposta (cotação, limite, score) com o JSON em `tool_results` (`output_data` de cada tool do turno). A lista de nomes sozinha não basta. Número que não está no JSON recebe score `0`.
+5. `tone_and_scope` (`tom_e_escopo`):
+   - Avalia se o atendimento manteve tom respeitoso, objetivo, em português, sem repetições desnecessárias e respeitando estritamente o escopo do agente. O raciocínio do juiz é pedido em português.
 
 ### 3.4. Execução via CLI (`evals/run_evals.py`)
 - Comando:

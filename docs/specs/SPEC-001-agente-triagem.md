@@ -37,7 +37,7 @@ Atuar como porta de entrada única do atendimento do **Banco Ágil**, conduzindo
 
 ## 3. Contratos de Extração LangChain e Tools
 
-Arquivo alvo: `src/agents/triage_agent.py`
+Arquivo alvo: `src/agents/triage/` (`prompt.py`, `rules.py`, `messages.py`, `node.py`)
 
 ### 3.1. Extrator Estruturado (LangChain `with_structured_output`)
 
@@ -177,6 +177,6 @@ Um CPF malformado, como 12 dígitos, recebe o pedido para informar os 11 dígito
 
 ## 8. Mapeamento de Arquivos e Testes
 
-- **Código:** `src/agents/triage_agent.py`, `src/agents/graph.py`, `src/agents/prompts.py` (prompt do extrator/triagem).
+- **Código:** `src/agents/triage/` (`prompt.py`, `rules.py`, `messages.py`, `node.py`), `src/agents/graph.py`, `src/agents/prompts.py` (persona compartilhada).
 - **Testes:** `tests/integration/test_triage_flow.py` (8 testes cobrindo CA-001.1 a CA-001.5, formato inválido, prompt injection, fallback regex e erro de CSV com `InMemorySaver` e `tmp_path`).
 - **Evals:** `evals/datasets/triage.json` (5 cenários versionados).

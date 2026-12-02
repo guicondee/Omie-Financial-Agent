@@ -2,7 +2,8 @@
 
 - **Status:** Aceito
 - **Data:** 2026-11-29
-- **Atualização:** 2026-11-30 — Passos 1 a 4. A Triagem usa `triage` + `triage_wait`. Câmbio, Crédito e Entrevista executam as regras de negócio em Python e registram `TurnToolExecution`. O score da entrevista não é calculado pelo modelo. O retorno ao Crédito usa `pending_intent="reanalyze_limit"`.
+- **Atualização:** 2026-11-30 — Passos 1 a 4. A Triagem usa `triage` + `triage_wait`. Câmbio, Crédito e Entrevista executavam as regras de negócio em Python e registravam `TurnToolExecution`. O score da entrevista não é calculado pelo modelo. O retorno ao Crédito usa `pending_intent="reanalyze_limit"`. *(Parcialmente superada em 2026-12-01 para Câmbio e Crédito, ver abaixo.)*
+- **Atualização:** 2026-12-01 — Câmbio, Crédito e Entrevista são ReAct: o modelo escolhe a tool e o Python executa. A triagem é o único fluxo determinístico. A reanálise do limite depois da entrevista não espera o modelo. O retry de saída mantém as tools ligadas e as tools do retry entram no metadata da mensagem final.
 - **Decisores:** Equipe Banco Ágil
 
 ---
@@ -31,8 +32,9 @@ Adotaremos **um único `StateGraph` em LangGraph** como orquestrador central de 
 1. **Agente de Triagem como fluxo step-by-step com LangChain dentro do grafo LangGraph:**
    - Utiliza chains LangChain com saída estruturada (`with_structured_output` + Pydantic) apenas para interpretar linguagem natural (extração de CPF, data de nascimento, intenção ou pedido de encerramento).
    - O avanço de etapas (`greet` -> `cpf` -> `dob` -> `intent`), a validação contra `clientes.csv`, a contagem exata de falhas (`auth_attempts`, máximo 3) e as pausas entre perguntas (`interrupt()`) são controlados deterministicamente em Python.
-2. **Agentes de Câmbio, Crédito e Entrevista como nós agênticos (ReAct / tool-calling) no mesmo `StateGraph`:**
-   - Cada nó recebe apenas o seu `system prompt` específico (com a mesma persona unificada do Banco Ágil) e apenas as `tools` pertencentes ao seu escopo, somadas à tool global `end_conversation`.
+2. **Câmbio, Crédito e Entrevista como nós ReAct, no mesmo `StateGraph`:**
+   - O câmbio envia `EXCHANGE_SYSTEM_PROMPT` e só as tools do próprio escopo (`get_exchange_rate`, `transfer_to_credit`, `end_conversation`) via `bind_tools`. O crédito envia `CREDIT_SYSTEM_PROMPT` e `check_credit_limit`, `request_credit_limit_increase`, `transfer_to_interview`, `transfer_to_exchange` e `end_conversation`. A entrevista envia `INTERVIEW_SYSTEM_PROMPT` e `submit_credit_interview`, `return_to_credit` e `end_conversation`. O modelo escolhe a chamada. O Python executa e registra `TurnToolExecution`. A fórmula do score continua em `calculate_credit_score`.
+   - A reanálise de um pedido pendente, ao voltar da entrevista, continua em Python: o crédito chama `request_credit_limit_increase` com o valor já guardado, sem tratar a última fala da entrevista como um novo pedido. A triagem é o único fluxo que avança etapa por etapa, sem loop de tools.
 3. **Roteamento e Handoff Implícito via `Command(goto=..., update=...)`:**
    - Um roteador de entrada determinístico verifica `session_ended`, `authenticated` e `active_agent`, impedindo tecnicamente (por código, não apenas por prompt) qualquer acesso a `credit`, `interview` ou `exchange` enquanto `authenticated == False`.
    - Quando ocorre transferência (ex.: `triage -> exchange`, `triage -> credit`, `credit -> interview`, `interview -> credit`), o nó retorna `Command(goto=target_agent, update={...})` no mesmo ciclo de execução sempre que já houver contexto suficiente, evitando turnos artificiais ou exposição da troca interna.
@@ -50,6 +52,7 @@ Adotaremos **um único `StateGraph` em LangGraph** como orquestrador central de 
 ### Alternativa B: Todos os 4 agentes como nós ReAct livres no LangGraph
 - **Prós:** Uniformidade de implementação.
 - **Contras:** Deixa a contagem de 3 tentativas e a ordem de coleta da Triagem vulneráveis a alucinações ou desvios do LLM, além de consumir mais tokens em etapas que são essencialmente determinísticas.
+- **Situação:** adotada só em parte. Câmbio, Crédito e Entrevista são ReAct desde 2026-12-01. A triagem continua determinística.
 
 ### Alternativa C: CrewAI ou Google ADK
 - **Prós:** Abstrações prontas para papéis e transferências multiagente.
@@ -63,11 +66,13 @@ Adotaremos **um único `StateGraph` em LangGraph** como orquestrador central de 
 - **Confiabilidade na segurança:** o bloqueio pré-autenticação e o limite de 3 tentativas são garantidos por código determinístico e testáveis sem depender da variabilidade do LLM.
 - **Memória única ponta a ponta:** todas as mensagens e o estado da sessão compartilham o mesmo `thread_id` no PostgreSQL desde a primeira saudação.
 - **Handoff verdadeiramente invisível:** transições acontecem internamente via `Command(goto=...)` mantendo o histórico contínuo.
-- **Isolamento de escopo verificável:** cada agente enxerga apenas suas próprias tools.
+- **Isolamento de escopo verificável:** o câmbio recebe apenas as tools de cotação, crédito e encerramento. O crédito recebe apenas as tools de limite, entrevista, câmbio e encerramento. A entrevista recebe apenas as tools de score, retorno ao limite e encerramento. Nenhuma delas recebe CPF.
 
 ### Negativas / Trade-offs
 - Exige atenção ao ciclo de retomada de `interrupt()` versus invocação padrão na camada de interface (Streamlit), mitigado pela especificação explícita em `SPEC-000` e `SPEC-005`.
 - Maior disciplina na modelagem do `BankAgentState` para evitar acoplamento excessivo entre nós.
+- **Custo dos loops ReAct:** Câmbio, Crédito e Entrevista fazem até 4 voltas do modelo por turno (`MAX_EXCHANGE_STEPS`, `MAX_CREDIT_STEPS`, `MAX_INTERVIEW_STEPS`). Quando o guardrail recusa a frase, há mais uma volta de correção. Isso aumenta a latência em turnos com correção.
+- **Histórico só com texto nos nós ReAct:** o modelo não vê as `tool_calls` dos turnos anteriores, só a frase final de cada turno. Isso evita HTTP 400 no DeepSeek, mas o modelo não enxerga a consulta feita antes. Os números que o cliente já ouviu seguem no texto.
 
 ---
 

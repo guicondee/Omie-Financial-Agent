@@ -3,6 +3,7 @@
 - **Status:** Aceito
 - **Data:** 2026-11-29
 - **Atualização:** 2026-11-29 — A resposta visível ao cliente é escrita com `st.write_stream` (Streamlit), palavra por palavra, somente depois que a `AIMessage` já passou pelos guardrails e foi gravada no estado. Tokens do LLM não são transmitidos. `graph.invoke` permanece síncrono; `graph.stream` não é usado para o chat.
+- **Atualização:** 2026-12-01 — O Passo 3 (Crédito) virou loop ReAct. A interface não muda: o chat continua recebendo só a frase final aprovada pelos guardrails, e o painel segue lendo `clientes.csv` e `solicitacoes_aumento_limite.csv`.
 - **Decisores:** Equipe Banco Ágil
 
 ---
@@ -31,7 +32,7 @@ Adotaremos **Streamlit** (`src/ui/app.py`) como interface única integrada diret
    - **Passo 0 (concluído em 2026-11-29):** Fundação (`pyproject.toml`, Docker Compose Postgres, LLM Factory, CSVs + Repositories, esqueleto do grafo, observabilidade, guardrails e UI Streamlit). Ver `SPEC-000`.
    - **Passo 1 (concluído em 2026-11-29):** Agente de Triagem ponta a ponta na UI, com nós `triage` + `triage_wait`. Ver `SPEC-001`.
    - **Passo 2 (concluído em 2026-11-29):** Agente de Câmbio ponta a ponta, com AwesomeAPI e handoff implícito da Triagem. Ver `SPEC-002`.
-   - **Passo 3 (concluído em 2026-11-29):** Agente de Crédito ponta a ponta, com consulta de limite, pedido em `solicitacoes_aumento_limite.csv` e oferta de entrevista. Ver `SPEC-003`.
+   - **Passo 3 (concluído em 2026-11-29; loop ReAct em 2026-12-01):** Agente de Crédito ponta a ponta, com consulta de limite, pedido em `solicitacoes_aumento_limite.csv`, oferta de entrevista e reanálise após a entrevista. Ver `SPEC-003`.
    - **Passo 4 (concluído em 2026-11-30):** Agente de Entrevista de Crédito ponta a ponta, com fórmula de score e retorno ao Crédito. Ver `SPEC-004`.
    - **Passo 5 (concluído em 2026-11-30):** Painel de inspeção, evals, `pytest`, `ruff` e `README.md`. Ver `SPEC-005` e `SPEC-006`.
 

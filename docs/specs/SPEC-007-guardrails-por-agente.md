@@ -91,11 +91,12 @@ class GuardrailResult(BaseModel):
   - Enquanto `authenticated == False`, proíbe respostas que revelem separadamente se o CPF existe na base (ex.: `"cpf encontrado, mas data incorreta"`) ou que vazem valores de limite/score.
   - Ação: `retry` -> fallback seguro genérico (*"Os dados informados não conferem. Por favor, verifique seu CPF e data de nascimento para tentar novamente."*).
 - **`exchange` (`OUT_EXCHANGE_TOOL_GROUNDING`):**
-  - Se a resposta contiver formato monetário de cotação (`R$\s*\d+`), exige que a tool `get_exchange_rate` tenha sido chamada com sucesso no turno atual.
-  - Ação: `retry` com `correction_hint="Voce nao pode informar valores de cotacao sem antes chamar a ferramenta get_exchange_rate."` -> fallback seguro informando indisponibilidade temporária.
+  - Se a resposta contiver formato monetário de cotação (`R$\s*\d+`), exige `get_exchange_rate` com sucesso no turno e cada valor igual a `bid`, `ask`, `high` ou `low` do JSON.
+  - Ação: no câmbio o retry é outra volta do modelo com as tools ainda ligadas. Sem tool bem-sucedida, o fallback informa indisponibilidade. Com tool e número divergente, o fallback usa compra e venda do JSON.
 - **`credit` (`OUT_CREDIT_TOOL_GROUNDING`):**
-  - Se a resposta afirmar aprovação/rejeição explícita de aumento de limite (ex.: `"aumento aprovado"`, `"novo limite aprovado"`, `"solicitação rejeitada"`), exige que `request_credit_limit_increase` tenha sido chamada no turno atual e que o status narrado não contradiga o retorno real da tool (ex.: jamais dizer "aprovado" quando a tool retornou `"rejeitado"`).
-  - Ação: `retry` com `correction_hint` contendo o status real retornado pela tool -> fallback determinístico usando diretamente o resultado da tool.
+  - Se a resposta afirmar aprovação/rejeição explícita de aumento de limite, exige que `request_credit_limit_increase` tenha sido chamada no turno atual e que o status narrado não contradiga o retorno real da tool.
+  - Se a resposta citar valor em reais (`R$ ...`), cada valor precisa ser `limite_atual`, `novo_limite_solicitado`, `limite_maximo_permitido` ou `table_ceiling` do JSON de `check_credit_limit` ou `request_credit_limit_increase` neste turno.
+  - Ação: no crédito o retry é outra volta do modelo com as tools ainda ligadas. Sem tool, ou com número divergente, o fallback usa o resultado real da tool.
 - **`interview` (`OUT_INTERVIEW_TOOL_GROUNDING`):**
   - Se a resposta afirmar que o score foi recalculado/atualizado com um valor numérico específico, exige que `submit_credit_interview` tenha sido executada no turno atual.
   - Ação: `retry` com `correction_hint="Chame a ferramenta submit_credit_interview com os 5 dados coletados antes de informar o novo score."` -> fallback seguro.
@@ -141,6 +142,10 @@ class GuardrailResult(BaseModel):
   - *Given* Agente de Câmbio responde `"O dólar está R$ 5,90"` sem ter chamado `get_exchange_rate` no turno,
   - *When* `run_output_guardrails("exchange", ...)` executa,
   - *Then* retorna `allowed=False` (`rule_id="OUT_EXCHANGE_TOOL_GROUNDING"`).
+- **CA-007.7 (Bloqueio de Valor Diferente do Retorno da Cotação):**
+  - *Given* a frase diz `"R$ 5,90"` e `get_exchange_rate` teve sucesso com `bid` `5.82`,
+  - *When* `run_output_guardrails("exchange", ...)` executa,
+  - *Then* retorna `allowed=False` (`rule_id="OUT_EXCHANGE_TOOL_GROUNDING"`). O mesmo `R$ 5,90` passa quando `bid` é `5.90`.
 
 ---
 

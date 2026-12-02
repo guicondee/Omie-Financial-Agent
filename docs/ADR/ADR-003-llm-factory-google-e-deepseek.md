@@ -3,6 +3,7 @@
 - **Status:** Aceito
 - **Data:** 2026-11-29
 - **Atualização:** 2026-11-29 — DeepSeek é o provedor padrão do chat. Gemini entra somente quando `DEEPSEEK_API_KEY` está ausente. O seletor da sidebar foi removido e `GOOGLE_MODEL` deixou de ser variável de ambiente.
+- **Atualização:** 2026-12-01 — Tool calling fica no câmbio, no crédito e na entrevista. A triagem é o único fluxo determinístico. O histórico enviado aos nós ReAct leva só texto, porque o DeepSeek responde HTTP 400 quando há `tool_calls` sem `ToolMessage` correspondente. Os testes de integração usam modelos falsos com `bind_tools` (`_CreditChatLLM`, `_OfflineInterviewModel`, `_FakeTriageLLM`).
 - **Decisores:** Equipe Banco Ágil
 
 ---
@@ -12,7 +13,7 @@
 O sistema depende de modelos de linguagem para duas capacidades essenciais:
 
 1. **Extração estruturada confiável (`with_structured_output`)** no Agente de Triagem (CPF, data de nascimento, intenção, pedido de saída).
-2. **Tool calling / ReAct** nos agentes de Câmbio, Crédito e Entrevista de Crédito, mantendo respostas naturais e aderentes à persona do Banco Ágil.
+2. **Tool calling / ReAct no Câmbio, no Crédito e na Entrevista**, com `bind_tools`. A triagem não escolhe tool: ela extrai campos e avança a etapa em Python. O score da entrevista continua em `calculate_credit_score`.
 
 Depender de um único provedor de LLM gera risco operacional durante desenvolvimento e avaliação (limites de cota no free tier, instabilidades regionais ou preferência de chave de API do avaliador).
 
@@ -64,6 +65,8 @@ Implementaremos uma **LLM Factory centralizada** em `src/config/llm.py` com **De
 
 ### Negativas / Trade-offs
 - Necessidade de testar prompts e `with_structured_output` em ambos os provedores para garantir paridade de comportamento (especialmente schemas Pydantic com campos opcionais e enums).
+- **Paridade de `bind_tools`:** o loop do câmbio e do crédito depende de chamadas de tool estáveis. Essa paridade precisa ser verificada no DeepSeek e no Gemini. Os testes automatizados usam fakes e não exercitam os provedores reais; a checagem real fica com os evals (`ADR-006`).
+- **Restrição do histórico no DeepSeek:** `AIMessage` com `tool_calls` sem o `ToolMessage` seguinte gera HTTP 400. Por isso o histórico dos nós ReAct é montado só com texto.
 
 ---
 

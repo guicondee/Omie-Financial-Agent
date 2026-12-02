@@ -3,7 +3,7 @@
 - **Fase de Execução:** Passo 4
 - **ADRs Relacionados:** `ADR-001`, `ADR-002`, `ADR-007`
 - **Dependências de Spec:** `SPEC-000`, `SPEC-001`, `SPEC-003`, `SPEC-007`
-- **Status:** Implementada (Passo 4 concluído em 2026-11-30 — `tests/unit/test_scoring.py`, `tests/integration/test_credit_interview_loop.py`, `evals/datasets/interview.json` e `evals/datasets/e2e_handoffs.json`)
+- **Status:** Implementada (Passo 4 concluído em 2026-11-30; loop ReAct em 2026-12-01 — `tests/unit/test_scoring.py`, `tests/integration/test_credit_interview_loop.py`, `evals/datasets/interview.json` e `evals/datasets/e2e_handoffs.json`)
 
 ---
 
@@ -66,35 +66,40 @@ final_score = max(0, min(1000, int(round(raw_score))))
   - `tipo_emprego`: aceita `"clt"`, `"carteira assinada"`, `"empregado"` -> `"formal"`; `"autonomo"`, `"mei"`, `"freelancer"`, `"conta própria"` -> `"autônomo"`; `"sem emprego"`, `"desempregado"` -> `"desempregado"`.
   - `tem_dividas`: aceita `"s"`, `"sim"`, `"tenho"`, `"possuo"` -> `"sim"`; `"n"`, `"nao"`, `"não"`, `"nenhuma"` -> `"não"`.
 
-### 3.3. Tools Exclusivas do Agente de Entrevista (`src/agents/interview_agent.py`)
+### 3.3. Tools Exclusivas do Agente de Entrevista (`src/agents/interview/`)
 
-1. `submit_credit_interview(renda_mensal: float, tipo_emprego: str, despesas_fixas: float, num_dependentes: int, tem_dividas: str) -> Command`
-   - Normaliza e valida os 5 campos via `CreditInterviewData`.
+Nenhuma tool recebe CPF. O CPF sai de `client_data`. A fórmula continua em `calculate_credit_score`.
+
+1. `submit_credit_interview(renda_mensal, tipo_emprego, despesas_fixas, num_dependentes, tem_dividas) -> JSON`
+   - Normaliza emprego e dívida, rejeita valor negativo e valida os 5 campos via `CreditInterviewData`.
    - Calcula o novo score com `calculate_credit_score`.
    - Persiste o novo score em `data/clientes.csv` via `ClientRepository.update_score(cpf, new_score)`.
-   - Retorna `Command(goto="credit", update={"active_agent": "credit", "client_data": updated_profile, "pending_intent": "reanalyze_limit", "pending_limit_request": <valor preservado>, "messages": [...]})` para que o **Agente de Crédito** já assuma no mesmo turno. O sinal `pending_intent="reanalyze_limit"` (definido na `SPEC-003`) faz o Crédito informar o novo score e reanalisar o pedido pendente, sem reinterpretar a última resposta da entrevista como um novo limite.
-2. `cancel_interview_to_credit() -> Command`
-   - Caso o cliente desista da entrevista no meio, mas queira continuar falando sobre crédito.
-3. `end_conversation(reason: str = "interview_cancelled") -> Command`
-   - Tool global de encerramento caso o cliente peça para sair durante a entrevista.
+   - Devolve `status` e `score_credito`. Com `status == "ok"`, o nó volta ao crédito no mesmo turno: `Command(goto="credit")`, `active_agent="credit"` e `pending_intent="reanalyze_limit"` somente quando existe `pending_limit_request`. O Crédito reanalisa o pedido pendente sem tratar a última fala da entrevista como um novo limite.
+2. `return_to_credit() -> JSON`
+   - O cliente desiste da entrevista e quer seguir no limite. O nó volta ao crédito com `pending_intent` vazio, sem gravar score e sem apagar o pedido pendente.
+3. `end_conversation(reason: str = "interview_cancelled") -> JSON`
+   - O cliente pede para encerrar. O nó encerra com `end_reason="interview_cancelled"`, sem gravar score.
 
 ---
 
 ## 4. Fluxo e Regras de Negócio
 
+O nó `interview` é um loop ReAct de até 4 voltas (`MAX_INTERVIEW_STEPS`). O modelo lê `INTERVIEW_SYSTEM_PROMPT` e escolhe a próxima pergunta ou uma das três tools. O histórico enviado ao modelo leva só texto.
+
 1. **Coleta conversacional natural e estruturada:**
-   - O agente conduz as 5 perguntas de forma clara, preferencialmente uma ou duas por turno para manter a conversa fluida e objetiva:
+   - O modelo conduz as 5 perguntas, preferencialmente uma ou duas por turno:
      1. Renda mensal aproximada (em reais).
      2. Tipo de emprego (`formal`, `autônomo` ou `desempregado`).
      3. Despesas fixas mensais aproximadas (em reais).
      4. Número de dependentes financeiros.
      5. Existência de dívidas ativas (`sim` ou `não`).
-   - Se o cliente responder vários itens em uma única mensagem, o agente aproveita os dados já informados e pergunta apenas os faltantes, evitando repetições.
+   - Se a fala já trouxer os cinco dados, o modelo chama `submit_credit_interview` sem fazer mais perguntas.
 2. **Validação antes da submissão:**
-   - Só chama `submit_credit_interview` quando todos os 5 dados tiverem sido coletados e forem válidos (sem valores negativos para renda, despesas ou dependentes).
+   - O prompt proíbe chamar `submit_credit_interview` antes dos cinco dados válidos. A tool rejeita valor negativo e emprego ou dívida que não normaliza.
+   - `invalid_value` permanece no loop. O modelo pede o dado de novo.
 3. **Atualização e retorno implícito:**
-   - Após atualizar `clientes.csv`, transfere silenciosamente para `credit` via `Command(goto="credit", ...)` sem dizer "vou te redirecionar para o Agente de Crédito".
-   - O cliente recebe diretamente a confirmação de que seu perfil/score foi atualizado seguida da nova análise do limite solicitado.
+   - Com `status == "ok"`, o nó grava a frase com o `score_credito` do JSON e transfere para `credit` via `Command(goto="credit")`, sem anunciar troca de atendente.
+   - Se havia pedido pendente, o Crédito reanalisa no mesmo turno, sem chamar o modelo.
 
 ---
 
@@ -105,7 +110,7 @@ final_score = max(0, min(1000, int(round(raw_score))))
   - Regra específica `IN_INTERVIEW_AUTH_REQUIRED`: exige `authenticated == True` e `client_data` carregado, bloqueando tentativas de alterar score de CPF de terceiros (anti-IDOR; CPF sempre injetado do estado autenticado).
 - **Depois do processamento (Output Guardrails):**
   - Regras globais (`OUT_NON_EMPTY`, `OUT_NO_PERSONA_OR_INTERNAL_LEAK`, `OUT_NO_THIRD_PARTY_PII_OR_SECRETS`).
-  - Regra específica `OUT_INTERVIEW_TOOL_GROUNDING`: se a resposta informar um novo score calculado, exige execução real de `submit_credit_interview` no turno atual (impedindo cálculo de cabeça pelo LLM); em violação aplica 1 retry corretivo ou fallback seguro.
+  - Regra específica `OUT_INTERVIEW_TOOL_GROUNDING`: se a resposta informar um novo score, exige `submit_credit_interview` com sucesso neste turno e o número citado tem de ser o `score_credito` do JSON. O retry reabre o modelo com as tools ligadas. Se o retry falhar, o fallback usa o score real.
 
 ---
 
@@ -144,10 +149,10 @@ final_score = max(0, min(1000, int(round(raw_score))))
 
 ## 8. Nota de implementação
 
-O nó `interview` reconstrói as respostas a partir das mensagens do cliente e só chama `submit_credit_interview` com os cinco campos válidos. O score sai de `calculate_credit_score`. O CPF vem de `client_data`. Renda e despesas aceitam a mesma escala falada do crédito ("10 mil", "2,5 mil"). Dependentes continuam inteiros, sem essa multiplicação. No retorno, o `Command(goto="credit")` grava `pending_intent="reanalyze_limit"` quando existe `pending_limit_request`, e o Crédito reanalisa no mesmo turno. "Desisto, pode encerrar" encerra com `end_reason="interview_cancelled"` sem gravar score novo.
+O modelo conduz a coleta. O nó de produção não usa `absorb_interview_answer` para escolher a próxima pergunta. Esse parser fica nos testes unitários e no modelo offline dos evals. O score sai de `calculate_credit_score`. O CPF vem de `client_data`. Renda e despesas aceitam a mesma escala falada do crédito ("10 mil", "2,5 mil"). Dependentes continuam inteiros, sem essa multiplicação. No retorno, o `Command(goto="credit")` grava `pending_intent="reanalyze_limit"` quando existe `pending_limit_request`, e o Crédito reanalisa no mesmo turno. "Desisto, pode encerrar" chama `end_conversation` e encerra com `end_reason="interview_cancelled"` sem gravar score novo.
 
 ## 9. Mapeamento de Arquivos e Testes
 
-- **Código:** `src/domain/scoring.py`, `src/domain/money.py`, `src/agents/interview_agent.py`.
-- **Testes:** `tests/unit/test_scoring.py` (cobrindo todos os pesos, buckets `0/1/2/3+`, normalização de sinônimos e clamps `0` e `1000`), `tests/unit/test_interview_amounts.py` (renda "10 mil" e dependentes inteiros), `tests/integration/test_credit_interview_loop.py` (ciclo completo rejeição -> entrevista -> reanálise -> aprovação).
-- **Evals:** `evals/datasets/interview.json` e `evals/datasets/e2e_handoffs.json`. O runner continua no Passo 5.
+- **Código:** `src/domain/scoring.py`, `src/domain/money.py`, `src/agents/interview/` (`prompt.py`, `rules.py`, `messages.py`, `tools.py`, `node.py`).
+- **Testes:** `tests/unit/test_scoring.py` (pesos, buckets `0/1/2/3+`, normalização de sinônimos e clamps `0` e `1000`), `tests/unit/test_interview_amounts.py` (renda "10 mil" e dependentes inteiros), `tests/integration/test_credit_interview_loop.py` (ciclo completo rejeição -> entrevista -> reanálise -> aprovação).
+- **Evals:** `evals/datasets/interview.json` e `evals/datasets/e2e_handoffs.json`. O runner offline escolhe `submit_credit_interview`, `return_to_credit` ou `end_conversation` e copia o score do JSON.

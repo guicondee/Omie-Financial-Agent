@@ -50,14 +50,14 @@ class ExchangeQuote(BaseModel):
     updated_at: str      # data/hora retornada pela API (create_date)
 ```
 
-### 3.2. Tools Exclusivas do Agente de Câmbio (`src/agents/exchange_agent.py`)
+### 3.2. Tools Exclusivas do Agente de Câmbio (`src/agents/exchange/`)
 
 1. `get_exchange_rate(currency: str = "USD") -> str`
-   - Chama `ExchangeService.get_quote(currency)` e retorna JSON estruturado com os dados formatados ou erro controlado (`unsupported_currency` | `api_unavailable`).
-2. `transfer_to_credit(reason: str) -> Command`
-   - Permite handoff implícito caso o cliente, após consultar o câmbio, pergunte sobre limite de crédito ou aumento de limite.
-3. `end_conversation(reason: str = "exchange_completed") -> Command`
-   - Tool global de encerramento (quando o cliente encerrar ou confirmar que não precisa de mais nada).
+   - Chama `ExchangeService.get_quote(currency)` e retorna JSON estruturado com os dados formatados (`bid_brl`, `ask_brl`) ou erro controlado (`unsupported_currency` | `api_unavailable`).
+2. `transfer_to_credit(reason: str) -> str`
+   - Devolve JSON `{"action": "transfer_to_credit"}`. O nó interrompe o loop e retorna `Command(goto="credit")`, sem frase de troca.
+3. `end_conversation(reason: str = "exchange_completed") -> str`
+   - Devolve JSON com a ação de encerramento. O nó monta `Command(goto=END)` com a despedida que passar no guardrail, ou com a frase fixa.
 
 ---
 
@@ -81,7 +81,7 @@ class ExchangeQuote(BaseModel):
   - Regra específica `IN_EXCHANGE_AUTH_REQUIRED`: exige `authenticated == True` e bloqueia pedidos de extração de dados cadastrais internos no contexto de câmbio.
 - **Depois do processamento (Output Guardrails):**
   - Regras globais (`OUT_NON_EMPTY`, `OUT_NO_PERSONA_OR_INTERNAL_LEAK`, `OUT_NO_THIRD_PARTY_PII_OR_SECRETS`).
-  - Regra específica `OUT_EXCHANGE_TOOL_GROUNDING`: se a resposta citar cotação monetária (`R$ ...`), exige execução real de `get_exchange_rate` no turno atual; em violação aplica 1 retry corretivo ou fallback determinístico seguro.
+  - Regra específica `OUT_EXCHANGE_TOOL_GROUNDING`: se a resposta citar cotação monetária (`R$ ...`), exige `get_exchange_rate` com sucesso no turno e cada valor igual a compra, venda, máxima ou mínima desse retorno. O retry é outra volta do modelo com as tools ligadas. Sem tool, o fallback fala em indisponibilidade. Com tool e número divergente, o fallback usa compra e venda do JSON.
 
 ---
 
@@ -123,10 +123,10 @@ class ExchangeQuote(BaseModel):
 
 ## 8. Nota de implementação
 
-O nó `exchange` identifica a moeda no histórico (padrão USD) e chama `ExchangeService.get_quote` antes de montar a resposta. A execução entra no guardrail de saída como `TurnToolExecution(tool_name="get_exchange_rate")`. Pedidos de encerramento e de crédito são decididos no código e viram `end_conversation` ou `Command(goto="credit")`, sem citar a troca para o cliente. Isso impede cotação inventada mesmo quando o LLM não está no caminho da resposta numérica.
+O nó `exchange` envia `EXCHANGE_SYSTEM_PROMPT` ao modelo com as tools `get_exchange_rate`, `transfer_to_credit` e `end_conversation` ligadas por `bind_tools`. O loop cabe em 4 voltas. `get_exchange_rate` chama `ExchangeService.get_quote` e devolve JSON com `bid_brl` e `ask_brl`. Cada chamada vira `TurnToolExecution`. A frase final passa por `OUT_EXCHANGE_TOOL_GROUNDING`: se houver `R$`, a tool precisa ter sucesso e cada valor precisa ser compra, venda, máxima ou mínima desse retorno. `transfer_to_credit` e `end_conversation` devolvem JSON; o nó é que vira `Command`. O histórico do turno seguinte manda ao modelo só texto de cliente e de assistente: uma `AIMessage` com `tool_calls` sem o `ToolMessage` correspondente faz o DeepSeek responder HTTP 400. O crédito usa o mesmo desenho de loop, com as tools de limite. Triagem e entrevista não usam esse loop.
 
 ## 9. Mapeamento de Arquivos e Testes
 
-- **Código:** `src/services/exchange_service.py`, `src/agents/exchange_agent.py`, `src/agents/graph.py`.
+- **Código:** `src/services/exchange_service.py`, `src/agents/exchange/` (`prompt.py`, `messages.py`, `tools.py`, `node.py`), `src/agents/react_support.py`, `src/agents/graph.py`.
 - **Testes:** `tests/unit/test_exchange_service.py` (com `respx` mockando 200, 404, 503 e timeout), `tests/integration/test_exchange_flow.py`.
 - **Evals:** `evals/datasets/exchange.json`.
