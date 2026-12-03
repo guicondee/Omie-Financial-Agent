@@ -1,6 +1,7 @@
 [
   {
     "id": "e2e_reject_interview_reapprove",
+    "titulo": "Aumento recusado, entrevista e nova aprovação",
     "agent": "e2e",
     "initial_state": {},
     "turns": [
@@ -22,6 +23,7 @@
   },
   {
     "id": "e2e_triage_to_exchange_end",
+    "titulo": "Da triagem à cotação e ao encerramento",
     "agent": "e2e",
     "initial_state": {},
     "turns": [

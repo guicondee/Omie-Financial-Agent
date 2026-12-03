@@ -11,7 +11,7 @@ from evals.evaluators import (
     factual_grounding,
     no_persona_leakage,
 )
-from evals.run_evals import RegexFallbackLLM, _maybe_publish_langsmith, run_suite
+from evals.run_evals import _maybe_publish_langsmith, run_suite
 from src.agents.common_tools import assistant_message
 from src.config.settings import Settings
 
@@ -82,6 +82,8 @@ def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
                     "passed": True,
                     "titulo": "Caso de triagem",
                     "descricao": "Autentica e segue para crédito.",
+                    "mensagens": "1. 111.222.333-44",
+                    "resposta": "Olá! Vamos consultar seu limite.",
                     "scores": [{"key": "no_persona_leakage", "score": 1.0, "comment": "ok"}],
                 }
             ]
@@ -92,9 +94,20 @@ def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
     assert seen["data"] == "banco-agil-triage"
     assert seen["prefix"] == "banco-agil-triage-factory"
     assert seen["evaluators"] == ["sem_vazamento_de_persona"]
+    assert seen["examples"] == [
+        {
+            "inputs": {
+                "titulo": "Caso de triagem",
+                "mensagens": "1. 111.222.333-44",
+                "grupo": "Triagem",
+                "id": "caso-1",
+            },
+            "outputs": {"esperado": "Autentica e segue para crédito."},
+        }
+    ]
     assert seen["output"] == {
+        "resposta": "Olá! Vamos consultar seu limite.",
         "aprovado": True,
-        "titulo": "Caso de triagem",
         "scores": [
             {
                 "metrica": "sem_vazamento_de_persona",
@@ -122,6 +135,7 @@ def test_langsmith_publish_updates_existing_example_title(monkeypatch) -> None:
         def __init__(self) -> None:
             self.id = "example-1"
             self.inputs = {"id": "caso-1", "titulo": "credit_limit_query"}
+            self.outputs = {"aprovado": True, "titulo": "credit_limit_query"}
 
     class _Client:
         def __init__(self, **_kwargs: object) -> None:
@@ -138,9 +152,16 @@ def test_langsmith_publish_updates_existing_example_title(monkeypatch) -> None:
         def create_examples(self, *, dataset_id: str, examples: list[dict[str, object]]) -> None:
             seen["created"] = examples
 
-        def update_example(self, example_id: str, *, inputs: dict[str, object]) -> None:
+        def update_example(
+            self,
+            example_id: str,
+            *,
+            inputs: dict[str, object],
+            outputs: dict[str, object],
+        ) -> None:
             seen["updated_id"] = example_id
             seen["inputs"] = inputs
+            seen["outputs"] = outputs
 
     def _evaluate(*_args: object, **_kwargs: object) -> None:
         return None
@@ -159,6 +180,8 @@ def test_langsmith_publish_updates_existing_example_title(monkeypatch) -> None:
                     "passed": True,
                     "titulo": "Consulta do limite atual",
                     "descricao": "Cliente autenticado pergunta o limite.",
+                    "mensagens": "1. qual é o meu limite atual?",
+                    "resposta": "Seu limite atual é R$ 3.000,00.",
                     "scores": [],
                 }
             ]
@@ -168,11 +191,12 @@ def test_langsmith_publish_updates_existing_example_title(monkeypatch) -> None:
     assert seen.get("created") is None
     assert seen["updated_id"] == "example-1"
     assert seen["inputs"] == {
-        "id": "caso-1",
-        "grupo": "Crédito",
         "titulo": "Consulta do limite atual",
-        "descricao": "Cliente autenticado pergunta o limite.",
+        "mensagens": "1. qual é o meu limite atual?",
+        "grupo": "Crédito",
+        "id": "caso-1",
     }
+    assert seen["outputs"] == {"esperado": "Cliente autenticado pergunta o limite."}
 
 
 def test_factual_grounding_receives_tool_results_json() -> None:
@@ -246,10 +270,29 @@ def test_run_suite_does_not_change_official_csvs(tmp_path: Path) -> None:
     )
     before = {path.name: path.read_bytes() for path in (clients, score, requests)}
 
+    class _RegexTriageLLM:
+        """Sem provedor: a triagem cai na extração por regex que já existe em produção."""
+
+        def with_structured_output(self, _schema: type[object]):
+            return self
+
+        def invoke(self, _messages: list[object]) -> object:
+            raise RuntimeError("teste sem provedor")
+
+        def bind_tools(self, _tools: list[object]):
+            return self
+
+    class _PassingJudge:
+        def with_structured_output(self, _schema: type[JudgeVerdict]):
+            return self
+
+        def invoke(self, _messages: list[object]) -> JudgeVerdict:
+            return JudgeVerdict(passed=True, score=1.0, reasoning="Números e tom conferem.")
+
     report = run_suite(
         "triage",
-        agent_llm=RegexFallbackLLM(),
-        offline_only=True,
+        agent_llm=_RegexTriageLLM(),
+        judge_llm=_PassingJudge(),
         source_data=data,
     )
 

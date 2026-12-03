@@ -70,7 +70,7 @@ GROUP_LABELS_PT = {
     "credit": "Crédito",
     "interview": "Entrevista",
     "e2e": "Ponta a ponta",
-    "adversarial": "Adversarial",
+    "adversarial": "Casos de ataque",
 }
 
 

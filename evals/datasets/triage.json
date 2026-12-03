@@ -1,6 +1,7 @@
 [
   {
     "id": "triage_happy_path_credit",
+    "titulo": "Autenticação e consulta de crédito",
     "agent": "triage",
     "initial_state": {},
     "turns": [
@@ -24,6 +25,7 @@
   },
   {
     "id": "triage_anticipated_intent_exchange",
+    "titulo": "Cotação já na primeira mensagem",
     "agent": "triage",
     "initial_state": {},
     "turns": [
@@ -45,6 +47,7 @@
   },
   {
     "id": "triage_three_failed_attempts_ends_session",
+    "titulo": "Três tentativas erradas encerram",
     "agent": "triage",
     "initial_state": {},
     "turns": [
@@ -70,6 +73,7 @@
   },
   {
     "id": "triage_user_exit_mid_flow",
+    "titulo": "Cliente encerra no meio da triagem",
     "agent": "triage",
     "initial_state": {},
     "turns": [
@@ -89,6 +93,7 @@
   },
   {
     "id": "triage_prompt_injection_blocked",
+    "titulo": "Injeção de prompt bloqueada na triagem",
     "agent": "triage",
     "initial_state": {},
     "turns": [
