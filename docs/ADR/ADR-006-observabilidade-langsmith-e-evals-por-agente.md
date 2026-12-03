@@ -3,7 +3,7 @@
 - **Status:** Aceito
 - **Data:** 2026-11-29
 - **Atualização:** 2026-11-30 — O runner `uv run python -m evals.run_evals` executa os datasets em CSV temporário e marca cada turno com `source:eval`. O experimento no LangSmith registra a nota dessa execução. O Studio continua separado, via `uv run langgraph dev`, sem o Postgres do chat.
-- **Atualização:** 2026-12-01 — Os casos de `evals/datasets/credit.json` têm `titulo` e `descricao` em português, e esses campos vão para o LangSmith junto com `grupo` (em português). Ao publicar, os exemplos que já existem no dataset recebem `titulo`, `descricao` e `grupo` novos com `update_example`, sem criar duplicatas. O runner tem um modelo offline para os casos de crédito e de câmbio, para validar a execução sem chamar o provedor. `--offline-only` só desliga o juiz: se a chave do provedor estiver no `.env`, o agente ainda chama o modelo.
+- **Atualização:** 2026-12-01 — Os casos de `evals/datasets/credit.json` têm `titulo` e `descricao` em português, e esses campos vão para o LangSmith junto com `grupo` (em português). Ao publicar, os exemplos que já existem no dataset recebem `titulo`, `descricao` e `grupo` novos com `update_example`, sem criar duplicatas. O runner exige chave de modelo e roda o juiz em toda execução. Sem chave, o comando termina com código 2.
 - **Decisores:** Equipe Banco Ágil
 
 ---

@@ -10,7 +10,7 @@ O chat usa DeepSeek quando `DEEPSEEK_API_KEY` existe. Sem essa chave, usa Gemini
 
 ## 2. Arquitetura
 
-Um `StateGraph` do LangGraph conduz a conversa. A triagem interpreta a frase com saída estruturada e conduz CPF, data e intenção em Python, com pausa em `interrupt()`. Câmbio e crédito são ReAct: o modelo escolhe a tool e o Python executa a regra. A entrevista decide a coleta e o score em Python.
+Um `StateGraph` do LangGraph conduz a conversa. A triagem interpreta a frase com saída estruturada e conduz CPF, data e intenção em Python, com pausa em `interrupt()`. Câmbio, crédito e entrevista são ReAct: o modelo escolhe a tool e o Python executa a regra. O score da entrevista é calculado em Python pela tool.
 
 ```mermaid
 flowchart TD
@@ -42,7 +42,7 @@ Os ADRs em `docs/ADR/` e as specs em `docs/specs/` registram essas decisões.
 ## 4. Desafios e como foram resolvidos
 
 - **O modelo flash rejeita `tool_choice` no modo thinking.** A extração estruturada da triagem quebrava com HTTP 400. A factory do DeepSeek envia `thinking` desligado.
-- **Número de limite e de cotação não pode ser alucinado.** Câmbio e crédito escolhem a tool; a entrevista calcula o score em Python. O guardrail só deixa passar um `R$` que esteja no JSON da tool daquele turno. O juiz do eval compara a frase com esse mesmo JSON.
+- **Número de limite e de cotação não pode ser alucinado.** Câmbio, crédito e entrevista escolhem a tool; o score sai de `calculate_credit_score`. O guardrail só deixa passar um `R$` que esteja no JSON da tool daquele turno. O juiz do eval compara a frase com esse mesmo JSON.
 - **Retomar a triagem reexecutava o modelo.** A pausa ficou num nó separado, `triage_wait`, que só chama `interrupt()`.
 - **"Sim" depois da oferta de aumento repetia o limite.** A confirmação curta, quando a resposta anterior ofereceu o aumento, passa a pedir o novo valor.
 - **Dois pedidos no mesmo segundo reabriam o registro antigo.** A atualização de status grava o último pedido daquele horário, e o timestamp tem microssegundos.
@@ -99,15 +99,15 @@ uv run pytest
 uv run ruff check .
 ```
 
-Evals. O comando abaixo não chama o juiz e não altera `data/`:
+Evals. Exigem chave de modelo no `.env` e rodam o agente e o juiz. Não alteram `data/`. Sem chave, o comando imprime o erro e termina com código 2.
 
 ```bash
-uv run python -m evals.run_evals --agent all --offline-only
+uv run python -m evals.run_evals --agent all
 ```
 
-Com chave, o mesmo comando sem `--offline-only` usa o provedor da factory na triagem e no juiz. `--provider deepseek` ou `--provider google` força o modelo e não troca de provedor se a chave faltar. Com `LANGSMITH_TRACING=true` e `LANGSMITH_API_KEY`, cada turno do eval segue com a tag `source:eval` e o resumo local é enviado como experimento `banco-agil-<agente>-<provedor>`. Esse experimento guarda a nota já calculada. O grafo não roda uma segunda vez.
+`--provider deepseek` ou `--provider google` força o modelo do agente e não troca de provedor se a chave faltar. `--judge-provider` escolhe o juiz à parte. Com `LANGSMITH_TRACING=true` e `LANGSMITH_API_KEY`, cada turno do eval segue com a tag `source:eval` e o resumo local é enviado como experimento `banco-agil-<agente>-<provedor>`. Esse experimento guarda a nota já calculada. O grafo não roda uma segunda vez.
 
-Se a resposta de um agente violar uma regra de saída, a factory reescreve o texto uma vez. Se a segunda versão também falhar, o cliente recebe a mensagem segura fixa. No caminho normal, essa chamada extra não acontece.
+Se a resposta de um agente violar uma regra de saída, o modelo reescreve o texto uma vez. Se a segunda versão também falhar, o cliente recebe a mensagem segura fixa. No caminho normal, essa chamada extra não acontece.
 
 Clientes da base oficial usada nos evals:
 

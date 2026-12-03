@@ -3,7 +3,7 @@
 - **Status:** Aceito
 - **Data:** 2026-11-29
 - **Atualização:** 2026-11-29 — DeepSeek é o provedor padrão do chat. Gemini entra somente quando `DEEPSEEK_API_KEY` está ausente. O seletor da sidebar foi removido e `GOOGLE_MODEL` deixou de ser variável de ambiente.
-- **Atualização:** 2026-12-01 — Tool calling fica no câmbio, no crédito e na entrevista. A triagem é o único fluxo determinístico. O histórico enviado aos nós ReAct leva só texto, porque o DeepSeek responde HTTP 400 quando há `tool_calls` sem `ToolMessage` correspondente. Os testes de integração usam modelos falsos com `bind_tools` (`_CreditChatLLM`, `_OfflineInterviewModel`, `_FakeTriageLLM`).
+- **Atualização:** 2026-12-01 — Tool calling fica no câmbio, no crédito e na entrevista. A triagem é o único fluxo determinístico. O histórico enviado aos nós ReAct leva só texto, porque o DeepSeek responde HTTP 400 quando há `tool_calls` sem `ToolMessage` correspondente. Os testes de integração usam um modelo roteirizado (`Scripted`) e, na triagem, `_FakeTriageLLM`.
 - **Decisores:** Equipe Banco Ágil
 
 ---
@@ -65,7 +65,7 @@ Implementaremos uma **LLM Factory centralizada** em `src/config/llm.py` com **De
 
 ### Negativas / Trade-offs
 - Necessidade de testar prompts e `with_structured_output` em ambos os provedores para garantir paridade de comportamento (especialmente schemas Pydantic com campos opcionais e enums).
-- **Paridade de `bind_tools`:** o loop do câmbio e do crédito depende de chamadas de tool estáveis. Essa paridade precisa ser verificada no DeepSeek e no Gemini. Os testes automatizados usam fakes e não exercitam os provedores reais; a checagem real fica com os evals (`ADR-006`).
+- **Paridade de `bind_tools`:** o loop do câmbio, do crédito e da entrevista depende de chamadas de tool estáveis. Essa paridade precisa ser verificada no DeepSeek e no Gemini. Os testes automatizados usam fakes e não exercitam os provedores reais; a checagem real fica com os evals (`ADR-006`).
 - **Restrição do histórico no DeepSeek:** `AIMessage` com `tool_calls` sem o `ToolMessage` seguinte gera HTTP 400. Por isso o histórico dos nós ReAct é montado só com texto.
 
 ---

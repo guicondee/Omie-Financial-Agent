@@ -3,7 +3,7 @@
 - **Fase de Execução:** Motor base + regras globais no Passo 0 -> Regras específicas plugadas nos Passos 1 a 4 -> Casos adversariais nos Evals no Passo 5
 - **ADRs Relacionados:** `ADR-001`, `ADR-006`, `ADR-007`
 - **Dependências de Spec:** `SPEC-000` a `SPEC-004`, `SPEC-006`
-- **Status:** Implementada (Passo 7 concluído em 2026-11-30 — os quatro agentes passam `build_llm_retry()` para `execute_with_output_retry`. A factory só é chamada se a resposta do turno violar uma regra.)
+- **Status:** Implementada (Passo 7 concluído em 2026-11-30 — os quatro agentes entregam a resposta por `execute_with_output_retry`. A triagem usa `build_llm_retry()` (factory). Câmbio, crédito e entrevista reescrevem com uma volta do mesmo modelo, com as tools ligadas. O modelo só é chamado de novo se a resposta do turno violar uma regra.)
 
 ---
 
@@ -98,8 +98,8 @@ class GuardrailResult(BaseModel):
   - Se a resposta citar valor em reais (`R$ ...`), cada valor precisa ser `limite_atual`, `novo_limite_solicitado`, `limite_maximo_permitido` ou `table_ceiling` do JSON de `check_credit_limit` ou `request_credit_limit_increase` neste turno.
   - Ação: no crédito o retry é outra volta do modelo com as tools ainda ligadas. Sem tool, ou com número divergente, o fallback usa o resultado real da tool.
 - **`interview` (`OUT_INTERVIEW_TOOL_GROUNDING`):**
-  - Se a resposta afirmar que o score foi recalculado/atualizado com um valor numérico específico, exige que `submit_credit_interview` tenha sido executada no turno atual.
-  - Ação: `retry` com `correction_hint="Chame a ferramenta submit_credit_interview com os 5 dados coletados antes de informar o novo score."` -> fallback seguro.
+  - Se a resposta afirmar que o score foi recalculado/atualizado com um valor numérico específico, exige que `submit_credit_interview` tenha sido executada com sucesso no turno atual e que o número citado seja o `score_credito` do JSON.
+  - Ação sem a tool: `retry` com `correction_hint="Chame a ferramenta submit_credit_interview com os 5 dados coletados antes de informar o novo score."` -> fallback seguro. Com a tool e número divergente, o retry pede para copiar `score_credito` e o fallback usa o score real.
 
 ---
 
@@ -152,5 +152,5 @@ class GuardrailResult(BaseModel):
 ## 7. Mapeamento de Arquivos e Testes
 
 - **Código:** `src/guardrails/{__init__,models,input_guardrails,output_guardrails,runner}.py`.
-- **Testes unitários:** `tests/unit/test_guardrails.py` (cobrindo `CA-007.1` a `CA-007.6` + testes de falsos positivos).
+- **Testes unitários:** `tests/unit/test_guardrails.py` (cobrindo `CA-007.1` a `CA-007.7` + testes de falsos positivos).
 - **Evals adversariais:** casos de *red-teaming* adicionados em `evals/datasets/` conforme `SPEC-006`.

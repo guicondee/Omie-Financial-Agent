@@ -202,6 +202,10 @@ flowchart TD
   - *Given* o turno anterior confirmou a aprovação de um aumento,
   - *When* o cliente responde `"oba, que legal"`,
   - *Then* o agente não chama `check_credit_limit`, não repete o teto e não oferece outro aumento. Agradece e pergunta se pode ajudar em mais alguma coisa.
+- **CA-003.12 (CSV de clientes ilegível):**
+  - *Given* `clientes.csv` ausente ou corrompido, de modo que `find_by_cpf` lança `DataRepositoryError`,
+  - *When* o cliente consulta o limite ou pede um aumento,
+  - *Then* a tool devolve `status = "error"` com `detail = "repository"`, o nó não relê o CSV nem lança exceção, o estado mantém o `client_data` anterior e o `pending_limit_request` intacto, o metadata registra a tool com `success = False` e o cliente recebe a mensagem de instabilidade (o texto do modelo ou, sem texto, `CREDIT_UNAVAILABLE`).
 
 ---
 
@@ -226,7 +230,8 @@ O nó `credit` envia `CREDIT_SYSTEM_PROMPT` ao modelo com as cinco tools ligadas
   - `tests/integration/test_credit_flow.py` (consulta, aumento, histórico sem tool órfã).
   - `tests/integration/test_credit_interview_loop.py` (volta da entrevista e reanálise).
   - `tests/integration/test_retry_tool_metadata.py` (tool do retry no metadata, crédito e câmbio).
-- **Evals:** `evals/datasets/credit.json` (titulo e descricao em português). O runner `evals/run_evals.py` tem um modelo offline para os casos de crédito. Execução: `uv run python -m evals.run_evals --agent credit`.
+  - `tests/integration/test_credit_repository_failure.py` (CSV ilegível: instabilidade sem exceção, CA-003.12).
+- **Evals:** `evals/datasets/credit.json` (titulo e descricao em português). Execução, com chave de modelo e juiz: `uv run python -m evals.run_evals --agent credit`.
 
 ---
 

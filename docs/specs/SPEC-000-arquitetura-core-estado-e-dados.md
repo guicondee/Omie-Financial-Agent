@@ -14,7 +14,7 @@ Definir os contratos fundamentais compartilhados por todos os agentes, repositó
 - Contrato de persistência de memória e breakpoints (`PostgresSaver` + `interrupt()`).
 - Schemas exatos e regras de manipulação dos 3 arquivos CSV obrigatórios.
 - Contrato da `LLM Factory` (DeepSeek por padrão, Gemini como fallback).
-- Contrato da ferramenta global de encerramento (`end_conversation`), política de persona única e tratamento transversal de erros.
+- Contrato da rotina de encerramento (`build_end_command` e a tool `end_conversation` de cada agente ReAct), política de persona única e tratamento transversal de erros.
 - Inventário oficial de dependências (`pyproject.toml`).
 
 ---
@@ -89,17 +89,13 @@ Arquivo alvo: `src/agents/graph.py`
 
 ---
 
-## 4. Contrato da Ferramenta Global de Encerramento
+## 4. Contrato de Encerramento da Sessão
 
 Arquivo alvo: `src/agents/common_tools.py`
 
-- **Nome da Tool:** `end_conversation`
-- **Parâmetros:** `reason: str = "user_requested"`
-- **Comportamento:**
-  - Disponível em todos os agentes (`triage`, `credit`, `interview`, `exchange`).
-  - Atualiza `session_ended = True` e `end_reason = reason` no estado do grafo.
-  - Retorna confirmação estruturada para que o agente envie uma despedida cordial do Banco Ágil e encerre o loop (`END`).
-  - No fluxo step-by-step da Triagem, a intenção de encerramento detectada pelo extrator aciona a mesma rotina de encerramento (definindo `session_ended = True`, `end_reason = "user_requested"` e encerrando o grafo).
+- **Rotina compartilhada:** `build_end_command(farewell_message, reason="user_requested")`, que devolve `Command(goto=END)` com `session_ended = True`, `end_reason = reason` e a despedida do Banco Ágil.
+- **Tool por agente ReAct:** `credit`, `interview` e `exchange` expõem cada um a sua tool `end_conversation(reason)`, com motivo padrão próprio (`credit_completed`, `interview_cancelled`, `exchange_completed`). A tool só devolve JSON; o nó do agente chama `build_end_command` e sai do loop.
+- **Triagem:** não tem tool. A intenção `end` detectada pelo extrator aciona `build_end_command` com `end_reason = "user_requested"`.
 
 ---
 
@@ -220,7 +216,8 @@ Arquivo alvo: `src/config/logging.py` e `src/domain/exceptions.py`
   - `python-dotenv` — suporte ao carregamento de `.env`.
   - `httpx` — cliente HTTP para a AwesomeAPI.
   - `streamlit` — interface web de chat e inspeção.
-- **Desenvolvimento (`[project.optional-dependencies] dev`):**
+- **Desenvolvimento (`[dependency-groups] dev`):**
+  - `langgraph-cli[inmem]` — `langgraph dev` e Studio local.
   - `pytest` — execução de testes unitários e de integração.
   - `respx` — mock de requisições `httpx`.
   - `ruff` — lint e formatação de código.

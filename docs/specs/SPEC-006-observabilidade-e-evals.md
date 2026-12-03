@@ -140,7 +140,7 @@ class JudgeVerdict(BaseModel):
   - `uv run python -m evals.run_evals --agent all` — usa `resolve_llm_provider()` (DeepSeek se `DEEPSEEK_API_KEY` existir; Gemini caso contrário).
   - `uv run python -m evals.run_evals --agent credit --provider deepseek`
   - `uv run python -m evals.run_evals --agent credit --provider google --judge-provider deepseek` — o `--provider` explícito não faz fallback.
-  - Flag opcional `--offline-only` (roda apenas os evaluators determinísticos sem chamar LLM-as-a-Judge).
+  - Sem chave de modelo, o comando imprime o erro da factory e termina com código 2. O juiz roda em toda execução.
 - Comportamento:
   - Se `LANGSMITH_TRACING=true` e `LANGSMITH_API_KEY` configurada: cria/atualiza os datasets no LangSmith e executa via `langsmith.evaluation.evaluate(..., experiment_prefix=f"banco-agil-{agent}-{provider}")`, gerando experimentos comparáveis no dashboard do LangSmith.
   - Sem chave LangSmith: executa os mesmos evaluators localmente e imprime relatório consolidado no terminal (taxa de aprovação por agente e por métrica).
@@ -179,5 +179,5 @@ class JudgeVerdict(BaseModel):
 
 ## 6. Mapeamento de Arquivos e Testes
 
-- **Código:** `src/config/observability.py`, `src/agents/graph.py` (`graph`), `langgraph.json`, `evals/__init__.py`, `evals/evaluators.py`, `evals/run_evals.py`, `evals/datasets/{triage,exchange,credit,interview,e2e_handoffs}.json`.
-- **Testes unitários (offline):** `tests/unit/test_observability.py` (cobrindo `CA-006.1`, `CA-006.2` e `CA-006.3` sem chamadas externas).
+- **Código:** `src/config/observability.py`, `src/agents/graph.py` (`graph`), `langgraph.json`, `evals/__init__.py`, `evals/evaluators.py`, `evals/run_evals.py`, `evals/datasets/{triage,exchange,credit,interview,e2e_handoffs,adversarial_guardrails}.json`.
+- **Testes unitários, sem rede:** `tests/unit/test_observability.py` (cobrindo `CA-006.1` e `CA-006.2`) e `tests/unit/test_evals.py` (`CA-006.3` e `CA-006.4`, com o LangSmith e os modelos simulados).

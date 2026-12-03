@@ -120,6 +120,7 @@ O nó `interview` é um loop ReAct de até 4 voltas (`MAX_INTERVIEW_STEPS`). O m
   - A validação Pydantic rejeita a submissão e o agente solicita de forma educada apenas o campo que precisa de esclarecimento.
 - **Falha ao atualizar `data/clientes.csv` (`DataRepositoryError`):**
   - Registra log `ERROR`, não altera o `active_agent` indevidamente e informa ao cliente sobre a instabilidade temporária ao salvar os dados, oferecendo tentar novamente ou encerrar.
+- **Falha ao reler o perfil depois do submit:** o score já foi gravado, então o nó registra `ERROR`, mantém o `client_data` do estado e segue o turno (volta ao crédito) sem lançar exceção.
 
 ---
 
@@ -149,10 +150,10 @@ O nó `interview` é um loop ReAct de até 4 voltas (`MAX_INTERVIEW_STEPS`). O m
 
 ## 8. Nota de implementação
 
-O modelo conduz a coleta. O nó de produção não usa `absorb_interview_answer` para escolher a próxima pergunta. Esse parser fica nos testes unitários e no modelo offline dos evals. O score sai de `calculate_credit_score`. O CPF vem de `client_data`. Renda e despesas aceitam a mesma escala falada do crédito ("10 mil", "2,5 mil"). Dependentes continuam inteiros, sem essa multiplicação. No retorno, o `Command(goto="credit")` grava `pending_intent="reanalyze_limit"` quando existe `pending_limit_request`, e o Crédito reanalisa no mesmo turno. "Desisto, pode encerrar" chama `end_conversation` e encerra com `end_reason="interview_cancelled"` sem gravar score novo.
+O modelo conduz a coleta e entrega os cinco campos em `submit_credit_interview`. O score sai de `calculate_credit_score`. O CPF vem de `client_data`. O prompt pede renda e despesas em reais ("10 mil" é 10000) e dependentes inteiros. No retorno, o `Command(goto="credit")` grava `pending_intent="reanalyze_limit"` quando existe `pending_limit_request`, e o Crédito reanalisa no mesmo turno. "Desisto, pode encerrar" chama `end_conversation` e encerra com `end_reason="interview_cancelled"` sem gravar score novo.
 
 ## 9. Mapeamento de Arquivos e Testes
 
-- **Código:** `src/domain/scoring.py`, `src/domain/money.py`, `src/agents/interview/` (`prompt.py`, `rules.py`, `messages.py`, `tools.py`, `node.py`).
-- **Testes:** `tests/unit/test_scoring.py` (pesos, buckets `0/1/2/3+`, normalização de sinônimos e clamps `0` e `1000`), `tests/unit/test_interview_amounts.py` (renda "10 mil" e dependentes inteiros), `tests/integration/test_credit_interview_loop.py` (ciclo completo rejeição -> entrevista -> reanálise -> aprovação).
-- **Evals:** `evals/datasets/interview.json` e `evals/datasets/e2e_handoffs.json`. O runner offline escolhe `submit_credit_interview`, `return_to_credit` ou `end_conversation` e copia o score do JSON.
+- **Código:** `src/domain/scoring.py`, `src/agents/interview/` (`prompt.py`, `rules.py`, `messages.py`, `tools.py`, `node.py`).
+- **Testes:** `tests/unit/test_scoring.py` (pesos, buckets `0/1/2/3+`, normalização de sinônimos e clamps `0` e `1000`), `tests/integration/test_credit_interview_loop.py` (ciclo completo rejeição -> entrevista -> reanálise -> aprovação).
+- **Evals:** `evals/datasets/interview.json` e `evals/datasets/e2e_handoffs.json`. O modelo real escolhe `submit_credit_interview`, `return_to_credit` ou `end_conversation`. O número do score na frase tem de ser o `score_credito` do JSON.

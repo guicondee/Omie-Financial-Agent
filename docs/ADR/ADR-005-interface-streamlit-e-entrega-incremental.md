@@ -3,7 +3,7 @@
 - **Status:** Aceito
 - **Data:** 2026-11-29
 - **Atualização:** 2026-11-29 — A resposta visível ao cliente é escrita com `st.write_stream` (Streamlit), palavra por palavra, somente depois que a `AIMessage` já passou pelos guardrails e foi gravada no estado. Tokens do LLM não são transmitidos. `graph.invoke` permanece síncrono; `graph.stream` não é usado para o chat.
-- **Atualização:** 2026-12-01 — O Passo 3 (Crédito) virou loop ReAct. A interface não muda: o chat continua recebendo só a frase final aprovada pelos guardrails, e o painel segue lendo `clientes.csv` e `solicitacoes_aumento_limite.csv`.
+- **Atualização:** 2026-12-01 — Câmbio, Crédito (Passo 3) e Entrevista (Passo 4) viraram loop ReAct. A interface não muda: o chat continua recebendo só a frase final aprovada pelos guardrails, e o painel segue lendo `clientes.csv` e `solicitacoes_aumento_limite.csv`.
 - **Decisores:** Equipe Banco Ágil
 
 ---

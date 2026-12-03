@@ -3,7 +3,7 @@
 - **Fase de Execução:** Passo 1
 - **ADRs Relacionados:** `ADR-001`, `ADR-002`, `ADR-003`, `ADR-007`
 - **Dependências de Spec:** `SPEC-000`, `SPEC-007`
-- **Status:** Implementada (Passo 1 concluído em 2026-11-29 — 8 testes de integração passando + `evals/datasets/triage.json`)
+- **Status:** Implementada (Passo 1 concluído em 2026-11-29 — 9 testes de integração passando + `evals/datasets/triage.json`)
 
 ---
 
@@ -62,9 +62,10 @@ class TriageExtraction(BaseModel):
     )
 ```
 
-### 3.2. Tool de Autenticação e Encerramento
-- `authenticate_client(cpf: str, data_nascimento: str)` -> chama `ClientRepository.find_by_cpf_and_dob(cpf, data_nascimento)` após normalização.
-- Encerramento global -> atualiza `session_ended = True` e encerra o grafo (`Command(goto=END, update=...)`).
+### 3.2. Autenticação e Encerramento (em Python, sem tools)
+A triagem não expõe tools ao modelo. O modelo só extrai campos; o resto é código.
+- Autenticação -> o nó chama `ClientRepository.find_by_cpf_and_dob(cpf, data_nascimento)` após normalização.
+- Encerramento -> `build_end_command` (`src/agents/common_tools.py`) atualiza `session_ended = True` e encerra o grafo (`Command(goto=END, update=...)`).
 
 ---
 
@@ -178,5 +179,5 @@ Um CPF malformado, como 12 dígitos, recebe o pedido para informar os 11 dígito
 ## 8. Mapeamento de Arquivos e Testes
 
 - **Código:** `src/agents/triage/` (`prompt.py`, `rules.py`, `messages.py`, `node.py`), `src/agents/graph.py`, `src/agents/prompts.py` (persona compartilhada).
-- **Testes:** `tests/integration/test_triage_flow.py` (8 testes cobrindo CA-001.1 a CA-001.5, formato inválido, prompt injection, fallback regex e erro de CSV com `InMemorySaver` e `tmp_path`).
+- **Testes:** `tests/integration/test_triage_flow.py` (9 testes cobrindo CA-001.1 a CA-001.5, formato inválido, prompt injection, fallback regex e erro de CSV com `InMemorySaver` e `tmp_path`).
 - **Evals:** `evals/datasets/triage.json` (5 cenários versionados).

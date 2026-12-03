@@ -3,7 +3,7 @@
 - **Fase de Execução:** Passo 2
 - **ADRs Relacionados:** `ADR-001`, `ADR-004`, `ADR-007`
 - **Dependências de Spec:** `SPEC-000`, `SPEC-001`, `SPEC-007`
-- **Status:** Implementada (Passo 2 concluído em 2026-11-29 — `tests/unit/test_exchange_service.py`, `tests/integration/test_exchange_flow.py` e `evals/datasets/exchange.json`)
+- **Status:** Implementada (Passo 2 concluído em 2026-11-29 — `tests/unit/test_awesomeapi.py`, `tests/integration/test_exchange_flow.py` e `evals/datasets/exchange.json`)
 
 ---
 
@@ -27,7 +27,7 @@ Permitir que o cliente autenticado consulte a cotação de moedas em tempo real 
 
 ## 3. Contratos de Serviço e Tools
 
-### 3.1. Serviço HTTP (`src/services/exchange_service.py`)
+### 3.1. Cliente HTTP (`src/services/awesomeapi.py`, classe `AwesomeApiClient`)
 
 - **Endpoint:** `GET https://economia.awesomeapi.com.br/json/last/{CURRENCY}-BRL`
 - **Timeout:** `8.0` segundos (`httpx.Client(timeout=8.0)`).
@@ -53,7 +53,7 @@ class ExchangeQuote(BaseModel):
 ### 3.2. Tools Exclusivas do Agente de Câmbio (`src/agents/exchange/`)
 
 1. `get_exchange_rate(currency: str = "USD") -> str`
-   - Chama `ExchangeService.get_quote(currency)` e retorna JSON estruturado com os dados formatados (`bid_brl`, `ask_brl`) ou erro controlado (`unsupported_currency` | `api_unavailable`).
+   - Chama `AwesomeApiClient.get_quote(currency)` e retorna JSON estruturado com os dados formatados (`bid_brl`, `ask_brl`) ou erro controlado (`unsupported_currency` | `api_unavailable`).
 2. `transfer_to_credit(reason: str) -> str`
    - Devolve JSON `{"action": "transfer_to_credit"}`. O nó interrompe o loop e retorna `Command(goto="credit")`, sem frase de troca.
 3. `end_conversation(reason: str = "exchange_completed") -> str`
@@ -104,7 +104,7 @@ class ExchangeQuote(BaseModel):
   - *Then* chama `get_exchange_rate("USD")`, apresenta compra/venda/variação/horário formatados e encerra o atendimento de cotação de forma amigável.
 - **CA-002.2 (Outra Moeda via Alias em Português):**
   - *Given* cliente autenticado solicita `"quanto está o euro hoje?"`,
-  - *When* `ExchangeService.get_quote("euro")` executa,
+  - *When* `AwesomeApiClient.get_quote("euro")` executa,
   - *Then* consulta `EUR-BRL` na AwesomeAPI e retorna `ExchangeQuote` válido.
 - **CA-002.3 (Moeda Não Suportada):**
   - *Given* cliente pede cotação de `"MOEDAINEXISTENTE"` (AwesomeAPI retorna 404 ou normalizador rejeita),
@@ -123,10 +123,10 @@ class ExchangeQuote(BaseModel):
 
 ## 8. Nota de implementação
 
-O nó `exchange` envia `EXCHANGE_SYSTEM_PROMPT` ao modelo com as tools `get_exchange_rate`, `transfer_to_credit` e `end_conversation` ligadas por `bind_tools`. O loop cabe em 4 voltas. `get_exchange_rate` chama `ExchangeService.get_quote` e devolve JSON com `bid_brl` e `ask_brl`. Cada chamada vira `TurnToolExecution`. A frase final passa por `OUT_EXCHANGE_TOOL_GROUNDING`: se houver `R$`, a tool precisa ter sucesso e cada valor precisa ser compra, venda, máxima ou mínima desse retorno. `transfer_to_credit` e `end_conversation` devolvem JSON; o nó é que vira `Command`. O histórico do turno seguinte manda ao modelo só texto de cliente e de assistente: uma `AIMessage` com `tool_calls` sem o `ToolMessage` correspondente faz o DeepSeek responder HTTP 400. O crédito usa o mesmo desenho de loop, com as tools de limite. Triagem e entrevista não usam esse loop.
+O nó `exchange` envia `EXCHANGE_SYSTEM_PROMPT` ao modelo com as tools `get_exchange_rate`, `transfer_to_credit` e `end_conversation` ligadas por `bind_tools`. O loop cabe em 4 voltas. `get_exchange_rate` chama `AwesomeApiClient.get_quote` e devolve JSON com `bid_brl` e `ask_brl`. Cada chamada vira `TurnToolExecution`. A frase final passa por `OUT_EXCHANGE_TOOL_GROUNDING`: se houver `R$`, a tool precisa ter sucesso e cada valor precisa ser compra, venda, máxima ou mínima desse retorno. `transfer_to_credit` e `end_conversation` devolvem JSON; o nó é que vira `Command`. O histórico do turno seguinte manda ao modelo só texto de cliente e de assistente: uma `AIMessage` com `tool_calls` sem o `ToolMessage` correspondente faz o DeepSeek responder HTTP 400. Crédito e entrevista usam o mesmo desenho de loop, cada um com as suas tools. A triagem não usa esse loop.
 
 ## 9. Mapeamento de Arquivos e Testes
 
-- **Código:** `src/services/exchange_service.py`, `src/agents/exchange/` (`prompt.py`, `messages.py`, `tools.py`, `node.py`), `src/agents/react_support.py`, `src/agents/graph.py`.
-- **Testes:** `tests/unit/test_exchange_service.py` (com `respx` mockando 200, 404, 503 e timeout), `tests/integration/test_exchange_flow.py`.
+- **Código:** `src/services/awesomeapi.py`, `src/agents/exchange/` (`prompt.py`, `messages.py`, `tools.py`, `node.py`), `src/agents/react_support.py`, `src/agents/graph.py`.
+- **Testes:** `tests/unit/test_awesomeapi.py` (com `respx` mockando 200, 404, 503 e timeout), `tests/integration/test_exchange_flow.py`.
 - **Evals:** `evals/datasets/exchange.json`.

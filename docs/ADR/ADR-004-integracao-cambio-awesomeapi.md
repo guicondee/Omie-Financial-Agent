@@ -14,7 +14,7 @@ O **Agente de Câmbio** deve consultar a cotação atual do dólar (ou outra moe
 
 ## Decisão
 
-Utilizaremos a **AwesomeAPI de Cotações** (`https://economia.awesomeapi.com.br/json/last/{MOEDA}-BRL`) encapsulada em um serviço dedicado (`src/services/exchange_service.py`) usando `httpx`:
+Utilizaremos a **AwesomeAPI de Cotações** (`https://economia.awesomeapi.com.br/json/last/{MOEDA}-BRL`) encapsulada em um cliente dedicado (`src/services/awesomeapi.py`, classe `AwesomeApiClient`) usando `httpx`:
 
 1. **Por que AwesomeAPI:**
    - Gratuita e **não requer chave de API** para uso básico em desenvolvimento/avaliação (reduz atrito no setup de quem for testar o projeto).

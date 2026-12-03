@@ -63,22 +63,25 @@ Especificar:
 
 ## 3. Matriz de Testes Automatizados (`pytest`)
 
-Todos os testes devem rodar sem chamadas externas reais (usando `InMemorySaver`, CSVs em `tmp_path`, `respx` para AwesomeAPI e LLMs fake/mockados).
+Todos os testes devem rodar sem chamadas externas reais (usando `InMemorySaver`, CSVs em `tmp_path` e `respx` para AwesomeAPI). Os nós ReAct (câmbio, crédito e entrevista) recebem o modelo roteirizado `Scripted` de `tests/integration/scripted_llm.py`, com `tool_call(...)` para simular a escolha de tool. A triagem usa `_FakeTriageLLM` para a extração estruturada.
 
 ### 3.1. Testes Unitários (`tests/unit/`)
 - [x] `tests/unit/test_normalizers.py` — CPF com/sem máscara, CPFs inválidos, datas `DD/MM/AAAA`, `YYYY-MM-DD`, datas inválidas/futuras (`CA-000.1`).
 - [x] `tests/unit/test_repositories.py` — leitura/busca em `clientes.csv`, atualização atômica de score e limite, consulta de faixas em `score_limite.csv`, criação e atualização de status em `solicitacoes_aumento_limite.csv` (`CA-000.2`).
 - [x] `tests/unit/test_llm_factory.py` — DeepSeek quando as duas chaves existem, Gemini quando só `GOOGLE_API_KEY` existe, erro sem chaves e erro quando o `provider` explícito não tem chave (`CA-000.4`).
 - [x] `tests/unit/test_observability.py` — degradação graciosa do LangSmith e mascaramento de CPF no anonymizer (`CA-006.1`, `CA-006.2`).
-- [x] `tests/unit/test_guardrails.py` — prompt injection, anti-IDOR, retry corretivo, fallback seguro, tool grounding e anti-enumeração (`CA-000.3`, `CA-007.1` a `CA-007.6`).
-- [x] `tests/unit/test_exchange_service.py` — `respx` simulando HTTP 200 (`USD`, `EUR`, aliases em português), HTTP 404 (moeda inválida), HTTP 503 e timeout (`CA-002.1` a `CA-002.4`).
+- [x] `tests/unit/test_guardrails.py` — prompt injection, anti-IDOR, retry corretivo, fallback seguro, tool grounding e anti-enumeração (`CA-000.3`, `CA-007.1` a `CA-007.7`).
+- [x] `tests/unit/test_awesomeapi.py` — `respx` simulando HTTP 200 (`USD`, `EUR`, aliases em português), HTTP 404 (moeda inválida), HTTP 503 e timeout (`CA-002.1` a `CA-002.4`).
 - [x] `tests/unit/test_credit_rules.py` — aprovação e rejeição contra `score_limite.csv`, valor inválido sem gravar pedido e faixa de score ausente (`CA-003.2`, `CA-003.3`, `CA-003.5`).
+- [x] `tests/unit/test_evals.py` — `no_persona_leakage`, publicação no LangSmith com nome de dataset e atualização de exemplo, `factual_grounding` recebendo o JSON das tools e `run_suite` sem alterar os CSVs oficiais (`CA-006.3`, `CA-006.4`).
 - [x] `tests/unit/test_scoring.py` — fórmula exata com todos os pesos (`formal`/`autônomo`/`desempregado`, dependentes `0/1/2/3+`, dívidas `sim`/`não`), normalização de sinônimos e clamp `[0, 1000]` (`CA-004.1`, `CA-004.2`).
 
 ### 3.2. Testes de Integração (`tests/integration/`)
 - [x] `tests/integration/test_triage_flow.py` — fluxo feliz, 2 erros + 1 acerto, bloqueio na 3ª falha, pedido de saída no meio, intenção antecipada + handoff implícito (`CA-001.1` a `CA-001.5`, `CA-000.3`).
 - [x] `tests/integration/test_exchange_flow.py` — handoff Triagem -> Câmbio, resposta com cotação, erro de API tratado e encerramento (`CA-002.5`).
 - [x] `tests/integration/test_credit_flow.py` — consulta de limite, aumento aprovado atualizando ambos os CSVs, aumento rejeitado oferecendo entrevista, aceite e recusa, valor inválido, anti-IDOR e reanálise após o sinal `reanalyze_limit` (`CA-003.1` a `CA-003.5`).
+- [x] `tests/integration/test_retry_tool_metadata.py` — tool chamada na volta de correção do guardrail entra no metadata da mensagem final, em crédito e câmbio (`CA-003.10`).
+- [x] `tests/integration/test_credit_repository_failure.py` — CSV de clientes ilegível no crédito: instabilidade sem exceção e `client_data` preservado (`CA-003.12`).
 - [x] `tests/integration/test_credit_interview_loop.py` — pedido rejeitado, entrevista, score 650 em `clientes.csv`, retorno ao Crédito e aprovação; encerramento no meio da entrevista sem alterar o score (`CA-004.3`, `CA-004.4`).
 
 ---
@@ -90,7 +93,7 @@ Antes de encerrar o Passo 5, validar obrigatoriamente:
 - [x] **Código organizado por módulos** (`config`, `domain`, `repositories`, `services`, `agents`, `ui`, `tests`).
 - [x] **Arquivos CSV oficiais presentes e funcionais** (`clientes.csv`, `score_limite.csv`, `solicitacoes_aumento_limite.csv` com as 5 colunas exatas).
 - [x] **Handoffs implícitos verificados** em todos os fluxos (nenhuma menção a nomes internos de agentes nas respostas ao cliente).
-- [x] **Ferramenta de encerramento global funcional** em todos os 4 agentes.
+- [x] **Encerramento de sessão funcional** em todos os 4 agentes (`build_end_command`).
 - [x] **PostgreSQL + Checkpoints/Breakpoints** via `docker compose up -d`, com fallback para memória se o banco não estiver no ar.
 - [x] **Observabilidade LangSmith + PII Masking + Evals por agente** configurados conforme `SPEC-006` (com degradação graciosa sem API key).
 - [x] **Guardrails de entrada e saída por agente** (`src/guardrails/`) implementados e validados conforme `SPEC-007` (prompt injection, anti-IDOR, anti-enumeração, anti-vazamento de persona e grounding de tools).
