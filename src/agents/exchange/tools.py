@@ -9,17 +9,17 @@ from langchain_core.tools import tool
 
 from src.domain.exceptions import ExchangeAPIUnavailableError, UnsupportedCurrencyError
 from src.domain.money import format_brl
-from src.services.exchange_service import ExchangeService
+from src.services.awesomeapi import AwesomeApiClient
 
 
-def make_exchange_tools(service: ExchangeService) -> list[Any]:
-    """Monta as três tools do câmbio em volta do serviço de cotação."""
+def make_exchange_tools(exchange_client: AwesomeApiClient) -> list[Any]:
+    """Monta as três tools do câmbio em volta do cliente da AwesomeAPI."""
 
     @tool
     def get_exchange_rate(currency: str = "USD") -> str:
         """Consulta a cotação atual da moeda contra o real. Sem moeda citada, use USD."""
         try:
-            quote = service.get_quote(currency or "USD")
+            quote = exchange_client.get_quote(currency or "USD")
         except UnsupportedCurrencyError as exc:
             payload: dict[str, Any] = {
                 "status": "unsupported_currency",

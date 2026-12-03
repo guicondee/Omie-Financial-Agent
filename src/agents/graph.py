@@ -19,7 +19,7 @@ from src.agents.triage import build_triage_nodes
 from src.config.logging import get_logger
 from src.config.settings import LLMProvider, Settings, get_settings
 from src.repositories.client_repo import ClientRepository
-from src.services.exchange_service import ExchangeService
+from src.services.awesomeapi import AwesomeApiClient
 
 logger = get_logger(__name__)
 
@@ -52,7 +52,7 @@ def build_bank_graph(
     llm_provider: LLMProvider | None = None,
     settings: Settings | None = None,
     client_repo: ClientRepository | None = None,
-    exchange_service: ExchangeService | None = None,
+    exchange_client: AwesomeApiClient | None = None,
     triage_node: NodeFn | None = None,
     triage_wait_node: NodeFn | None = None,
     exchange_node: NodeFn | None = None,
@@ -76,7 +76,7 @@ def build_bank_graph(
         "exchange",
         exchange_node
         or build_exchange_node(
-            service=exchange_service,
+            exchange_client=exchange_client,
             llm=llm,
             llm_provider=llm_provider,
             settings=cfg,

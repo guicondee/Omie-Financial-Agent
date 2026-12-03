@@ -12,7 +12,7 @@ from src.agents.graph import build_bank_graph
 from src.agents.state import create_initial_state
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
-from tests.integration.test_credit_flow import _CreditChatLLM
+from tests.integration.scripted_llm import Scripted, tool_call
 
 BANDS = (
     "score_min,score_max,limite_maximo\n"
@@ -27,9 +27,22 @@ PROFILE = (
     "Minha renda mensal é 10000, trabalho com CLT, despesas fixas de 1999, "
     "nenhum dependente e não tenho dívidas."
 )
+REJECTED = "Seu pedido foi rejeitado. Posso fazer algumas perguntas rápidas."
+ASK_INCOME = "Qual é a sua renda mensal aproximada?"
+SUBMIT = tool_call(
+    "submit_credit_interview",
+    {
+        "renda_mensal": 10000,
+        "tipo_emprego": "CLT",
+        "despesas_fixas": 1999,
+        "num_dependentes": 0,
+        "tem_dividas": "não",
+    },
+    "submit",
+)
 
 
-def _graph(tmp_path: Path):
+def _graph(tmp_path: Path, replies: list[AIMessage]):
     csv_path = tmp_path / "clientes.csv"
     csv_path.write_text(
         "cpf,nome,data_nascimento,limite_atual,score_credito\n" + ANA + "\n",
@@ -38,7 +51,7 @@ def _graph(tmp_path: Path):
     (tmp_path / "score_limite.csv").write_text(BANDS, encoding="utf-8")
     graph = build_bank_graph(
         checkpointer=InMemorySaver(),
-        llm=_CreditChatLLM(),  # type: ignore[arg-type]
+        llm=Scripted(replies),  # type: ignore[arg-type]
         client_repo=ClientRepository(csv_path),
     )
     config = {"configurable": {"thread_id": "interview-loop"}}
@@ -72,8 +85,17 @@ def _all_ai(graph: Any, config: dict[str, Any]) -> str:
     return " ".join(str(message.content) for message in messages if isinstance(message, AIMessage))
 
 
+def _rejected_then_transfer() -> list[AIMessage]:
+    return [
+        tool_call("request_credit_limit_increase", {"novo_limite_solicitado": 5000}, "increase"),
+        AIMessage(content=REJECTED),
+        tool_call("transfer_to_interview", {}, "interview"),
+        AIMessage(content=ASK_INCOME),
+    ]
+
+
 def test_rejected_interview_updates_score_and_approves_limit(tmp_path: Path) -> None:
-    graph, config, repo = _graph(tmp_path)
+    graph, config, repo = _graph(tmp_path, [*_rejected_then_transfer(), SUBMIT])
     _open_rejected(graph, config)
     assert graph.get_state(config).values["pending_limit_request"] == 5000.0
 
@@ -98,7 +120,15 @@ def test_rejected_interview_updates_score_and_approves_limit(tmp_path: Path) -> 
 
 
 def test_ending_during_interview_does_not_change_score(tmp_path: Path) -> None:
-    graph, config, repo = _graph(tmp_path)
+    graph, config, repo = _graph(
+        tmp_path,
+        [
+            *_rejected_then_transfer(),
+            AIMessage(content=ASK_INCOME),
+            AIMessage(content="Você trabalha com carteira assinada, como autônomo ou está sem emprego?"),
+            tool_call("end_conversation", {"reason": "interview_cancelled"}, "end"),
+        ],
+    )
     _open_rejected(graph, config)
     graph.invoke({"messages": [HumanMessage(content="sim, vamos fazer")]}, config=config)
     graph.invoke({"messages": [HumanMessage(content="Minha renda mensal é 4000")]}, config=config)

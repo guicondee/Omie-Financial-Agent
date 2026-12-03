@@ -33,7 +33,7 @@ from src.agents.react_support import (
 from src.agents.state import REANALYZE_INTENT, BankAgentState
 from src.config.logging import get_logger
 from src.config.settings import LLMProvider, Settings, get_settings
-from src.domain.exceptions import LLMConfigurationError
+from src.domain.exceptions import DataRepositoryError, LLMConfigurationError
 from src.guardrails.models import TurnToolExecution
 from src.guardrails.runner import execute_with_output_retry, run_input_guardrails
 from src.repositories.client_repo import ClientRepository
@@ -77,10 +77,19 @@ def build_interview_node(
     clients = client_repo or ClientRepository(cfg.data_path / "clientes.csv")
 
     def interview_node(state: BankAgentState) -> dict[str, Any] | Command[Any]:
-        """Loop ReAct da entrevista. Submit, retorno e encerramento saem do loop no mesmo turno."""
+        """Loop ReAct da entrevista. Submit, retorno e encerramento saem do loop no mesmo turno.
+
+        O nó roda do zero a cada turno em que o grafo entra em "interview". Ordem de decisão:
+          1. Sessão encerrada: não responde.
+          2. Guardrail de entrada, CPF e modelo disponíveis.
+          3. Loop: o modelo pergunta o que falta ou chama uma das três tools.
+        O nó de produção não decide a próxima pergunta: quem decide é o modelo.
+        """
+        # Porta 1: a conversa já terminou, então o grafo para aqui.
         if state.get("session_ended"):
             return Command(goto=END)
 
+        # Guardrail de entrada: texto vazio, injeção de prompt, tentativa de mexer em outro CPF.
         user_text = last_human_text(state)
         guard = run_input_guardrails("interview", user_text or "entrevista", state)
         if not guard.allowed:
@@ -94,6 +103,8 @@ def build_interview_node(
                 "active_agent": "interview",
             }
 
+        # O CPF vem do estado autenticado pela triagem. Nunca da fala do cliente nem do modelo.
+        # Sem CPF não há como gravar o score, então a entrevista nem começa.
         client_data = state.get("client_data") or {}
         cpf = str(client_data.get("cpf") or "")
         if not cpf:
@@ -101,6 +112,7 @@ def build_interview_node(
                 "messages": [AIMessage(content=INTERVIEW_UNAVAILABLE)],
                 "active_agent": "interview",
             }
+        # Modelo: o injetado no teste ou a factory DeepSeek/Gemini. Sem chave, responde instabilidade.
         try:
             model = resolve_llm(
                 llm=llm,
@@ -115,15 +127,20 @@ def build_interview_node(
                 "active_agent": "interview",
             }
 
+        # As tools nascem neste turno com o CPF fechado dentro delas. O modelo nunca o informa.
         tools = make_interview_tools(cpf, clients)
-        tool_map = {item.name: item for item in tools}
-        bound = model.bind_tools(tools)
+        tool_map = {item.name: item for item in tools}  # nome -> tool, para executar a escolha
+        bound = model.bind_tools(tools)  # só estas três tools aparecem para o modelo
+
+        # Conversa enviada ao modelo: prompt do sistema + histórico só com texto.
         conversation: list[BaseMessage] = [
             SystemMessage(content=interview_system_prompt(state)),
             *history_for_model(state),
         ]
-        executions: list[TurnToolExecution] = []
-        final_text = ""
+
+        # Estado acumulado durante o loop abaixo:
+        executions: list[TurnToolExecution] = []  # tools executadas neste turno (guardrail, evals)
+        final_text = ""  # pergunta ou frase do modelo quando ele responde sem pedir tool
 
         def _finish(
             text: str, retry_fn: Callable[[str], tuple[str, list[TurnToolExecution]]] | None
@@ -199,8 +216,20 @@ def build_interview_node(
             execution = _execution(name, args, output)
             executions.append(execution)
             logger.info("interview tool=%s status=%s", name, execution.output_data.get("status"))
+
+            # Os cinco dados chegaram válidos e o score já foi gravado em clientes.csv.
+            # Volta ao crédito no mesmo turno. Se havia pedido de limite guardado, o sinal
+            # "reanalyze_limit" faz o crédito reanalisar esse valor sem esperar nova fala.
+            # Se o submit veio com invalid_value ou error, nada disto roda: o loop continua e
+            # o modelo pede o dado de novo.
             if name == "submit_credit_interview" and execution.output_data.get("status") == "ok":
-                fresh = clients.find_by_cpf(cpf)
+                # Perfil relido, já com o score novo. O score já foi gravado, então se a
+                # releitura falhar o turno continua com o perfil anterior do estado.
+                try:
+                    fresh = clients.find_by_cpf(cpf)
+                except DataRepositoryError:
+                    logger.error("Falha ao reler o perfil do cliente apos a entrevista.")
+                    fresh = None
                 pending_amount = state.get("pending_limit_request")
                 text = score_message(int(execution.output_data["score_credito"]))
                 final, _check = execute_with_output_retry(
@@ -229,6 +258,8 @@ def build_interview_node(
                         ],
                     },
                 )
+            # Cliente desistiu da entrevista mas quer seguir no limite. Nada é gravado: o score
+            # fica como está, o pedido pendente é preservado e não há sinal de reanálise.
             if name == "return_to_credit":
                 logger.info("Handoff implicito: interview -> credit (entrevista cancelada)")
                 final, _check = execute_with_output_retry(
@@ -253,6 +284,8 @@ def build_interview_node(
                         ],
                     },
                 )
+            # Cliente quer encerrar o atendimento. Marca session_ended e leva o grafo ao fim,
+            # sem gravar score.
             if name == "end_conversation":
                 logger.info("Encerramento solicitado durante a entrevista de credito.")
                 ended = build_end_command(
@@ -271,6 +304,10 @@ def build_interview_node(
                 return Command(goto=END, update=update)
             return None
 
+        # Loop ReAct, até MAX_INTERVIEW_STEPS voltas. Cada volta:
+        #   - o modelo responde com texto (a próxima pergunta, fim do loop) ou com tool_calls;
+        #   - cada tool é executada e o JSON volta ao modelo como ToolMessage;
+        #   - submit ok, return_to_credit e end_conversation saem do loop via Command.
         for _step in range(MAX_INTERVIEW_STEPS):
             try:
                 response = bound.invoke(conversation)
@@ -302,10 +339,13 @@ def build_interview_node(
                 if command is not None:
                     return command
 
+        # O modelo não escreveu nada (falha ou só tools sem efeito): frase de instabilidade.
         if not final_text:
             final_text = INTERVIEW_UNAVAILABLE
+        # Saída da pergunta: guardrail de saída (com retry) e mensagem ao cliente.
         return _finish(final_text, _retry_turn)
 
+    # Expostos para os evals lerem qual prompt e quais tools este nó usa.
     interview_node.system_prompt = INTERVIEW_SYSTEM_PROMPT  # type: ignore[attr-defined]
     interview_node.tool_schema = {  # type: ignore[attr-defined]
         "submit_credit_interview": "Calcula o score, grava clientes.csv e volta ao credito.",

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -12,27 +11,7 @@ from src.agents.exchange import build_exchange_node
 from src.agents.state import create_initial_state
 from src.domain.models import ExchangeQuote
 from src.repositories.client_repo import ClientRepository
-
-
-class _Scripted:
-    """Modelo falso: devolve as respostas na ordem em que forem pedidas."""
-
-    def __init__(self, replies: list[AIMessage]) -> None:
-        self.replies = list(replies)
-
-    def bind_tools(self, _tools: list[Any]) -> _Scripted:
-        return self
-
-    def invoke(self, _messages: list[Any]) -> AIMessage:
-        return self.replies.pop(0)
-
-
-def _call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:
-    return AIMessage(
-        content="",
-        tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
-    )
-
+from tests.integration.scripted_llm import Scripted, tool_call
 
 BANDS = (
     "score_min,score_max,limite_maximo\n"
@@ -52,12 +31,12 @@ def test_credit_retry_tool_is_recorded_in_message_metadata(tmp_path: Path) -> No
         encoding="utf-8",
     )
     (tmp_path / "score_limite.csv").write_text(BANDS, encoding="utf-8")
-    llm = _Scripted(
+    llm = Scripted(
         [
             # Primeira volta: afirma valor sem consultar tool -> guardrail recusa.
             AIMessage(content="Seu limite de crédito é R$ 9.000,00."),
             # Retry: o modelo chama a consulta e depois copia o número do JSON.
-            _call("check_credit_limit", {}, "retry-limit"),
+            tool_call("check_credit_limit", {}, "retry-limit"),
             AIMessage(content="Seu limite de crédito disponível é R$ 1.000,00."),
         ]
     )
@@ -85,7 +64,7 @@ def test_credit_retry_tool_is_recorded_in_message_metadata(tmp_path: Path) -> No
     assert recorded[0]["output_data"]["limite_atual"] == 1000
 
 
-class _FixedQuoteService:
+class _FixedQuoteClient:
     def get_quote(self, currency: str = "USD") -> ExchangeQuote:
         return ExchangeQuote(
             code=currency,
@@ -101,16 +80,16 @@ class _FixedQuoteService:
 
 
 def test_exchange_retry_tool_is_recorded_in_message_metadata() -> None:
-    llm = _Scripted(
+    llm = Scripted(
         [
             # Primeira volta: cotação sem tool -> guardrail recusa.
             AIMessage(content="O dólar está R$ 9,99 na compra."),
             # Retry: o modelo consulta a cotação e copia os números do JSON.
-            _call("get_exchange_rate", {"currency": "USD"}, "retry-quote"),
+            tool_call("get_exchange_rate", {"currency": "USD"}, "retry-quote"),
             AIMessage(content="A cotação do dólar é R$ 5,82 na compra e R$ 5,84 na venda."),
         ]
     )
-    node = build_exchange_node(service=_FixedQuoteService(), llm=llm)  # type: ignore[arg-type]
+    node = build_exchange_node(exchange_client=_FixedQuoteClient(), llm=llm)  # type: ignore[arg-type]
     state = create_initial_state()
     state["authenticated"] = True
     state["active_agent"] = "exchange"

@@ -2,36 +2,17 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from src.agents.state import ClientProfile
 from src.config.logging import get_logger
 from src.domain.exceptions import DataRepositoryError
 from src.domain.models import ClientRecord
-from src.domain.money import AMOUNT_WITH_SCALE, parse_scaled_amount
-from src.domain.normalizers import normalize_text
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
 from src.repositories.score_limit_repo import ScoreLimitRepository
 
 logger = get_logger(__name__)
-
-_CPF_RE = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|(?<!\d)\d{11}(?!\d)")
-_DATE_RE = re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b")
-_AMOUNT_RE = re.compile(rf"(?:r\$\s*|(?<!\d)){AMOUNT_WITH_SCALE}")
-
-
-def parse_requested_amount(text: str) -> float | None:
-    """Extrai o último valor em reais da mensagem, ignorando CPF e data."""
-    stripped = _DATE_RE.sub(" ", _CPF_RE.sub(" ", text or ""))
-    matches = list(_AMOUNT_RE.finditer(normalize_text(stripped)))
-    if not matches:
-        return None
-    try:
-        return round(parse_scaled_amount(matches[-1].group(0)), 2)
-    except ValueError:
-        return None
 
 
 def client_profile(client: ClientRecord) -> ClientProfile:

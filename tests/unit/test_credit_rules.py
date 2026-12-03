@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from src.agents.credit.rules import parse_requested_amount, request_credit_limit_increase
+from src.agents.credit.rules import request_credit_limit_increase
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
 from src.repositories.score_limit_repo import ScoreLimitRepository
@@ -33,23 +33,6 @@ def _repos(
         ScoreLimitRepository(tmp_path / "score_limite.csv"),
         LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv"),
     )
-
-
-def test_parse_requested_amount_ignores_cpf_and_reads_brl() -> None:
-    assert parse_requested_amount("Quero aumentar meu limite para R$ 10.000,00") == 10000.0
-    assert parse_requested_amount("CPF 111.222.333-44, pode ser 5000") == 5000.0
-    assert parse_requested_amount("quero -500") == -500.0
-    assert parse_requested_amount("qual é o meu limite atual?") is None
-
-
-def test_parse_requested_amount_reads_spoken_scales() -> None:
-    assert parse_requested_amount("quero 10 mil") == 10000.0
-    assert parse_requested_amount("10mil") == 10000.0
-    assert parse_requested_amount("pode ser R$ 10 mil") == 10000.0
-    assert parse_requested_amount("2,5 mil") == 2500.0
-    assert parse_requested_amount("1 milhão") == 1_000_000.0
-    assert parse_requested_amount("10k") == 10000.0
-    assert parse_requested_amount("10.000") == 10000.0
 
 
 def test_increase_approved_updates_client_and_request(tmp_path: Path) -> None:

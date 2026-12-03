@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-import json
-import re
 from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from src.agents.credit.messages import ASK_AMOUNT, looks_like_ceiling_question, render_tool_reply
-from src.agents.credit.rules import parse_requested_amount
 from src.agents.graph import build_bank_graph
 from src.agents.react_support import history_for_model
 from src.agents.state import REANALYZE_INTENT, create_initial_state
-from src.domain.normalizers import normalize_text
 from src.repositories.client_repo import ClientRepository
 from src.repositories.limit_request_repo import LimitRequestRepository
+from tests.integration.scripted_llm import Scripted, tool_call
 
 BANDS = (
     "score_min,score_max,limite_maximo\n"
@@ -27,6 +23,10 @@ BANDS = (
     "500,699,7000.00\n"
     "700,849,15000.00\n"
     "850,1000,30000.00\n"
+)
+ASK_NEW_LIMIT = "Qual novo limite você gostaria de solicitar?"
+REJECTED_WITH_QUESTIONS = (
+    "Seu pedido foi rejeitado. Posso fazer algumas perguntas rápidas sobre sua situação financeira."
 )
 
 
@@ -41,166 +41,33 @@ def _seed(tmp_path: Path, row: str) -> ClientRepository:
     return ClientRepository(csv_path)
 
 
-class _CreditChatLLM:
-    """Falso offline: escolhe a tool de crédito e copia o JSON na frase seguinte."""
-
-    def bind_tools(self, tools: list[Any]) -> Any:
-        names = {getattr(tool, "name", "") for tool in tools}
-        if "submit_credit_interview" in names:
-            from evals.run_evals import _OfflineInterviewModel
-
-            return _OfflineInterviewModel()
-        return self
-
-    def invoke(self, messages: list[BaseMessage]) -> AIMessage:
-        humans = [message for message in messages if isinstance(message, HumanMessage)]
-        last_human = _message_text(humans[-1]) if humans else ""
-        normalized = normalize_text(last_human)
-        last_human_index = max(
-            (index for index, message in enumerate(messages) if isinstance(message, HumanMessage)),
-            default=-1,
-        )
-        later_tools = [
-            message
-            for message in messages[last_human_index + 1 :]
-            if isinstance(message, ToolMessage)
-        ]
-        if later_tools:
-            try:
-                payload = json.loads(_message_text(later_tools[-1]))
-            except json.JSONDecodeError:
-                payload = {"status": "error"}
-            text = render_tool_reply(payload if isinstance(payload, dict) else {}, last_human)
-            return AIMessage(content=text)
-
-        if _wants_end(normalized):
-            return _tool_message(
-                "end_conversation",
-                {"reason": "credit_completed"},
-                "call-end",
-                "",
-            )
-        if _wants_exchange(normalized):
-            return _tool_message(
-                "transfer_to_exchange",
-                {"reason": "cliente pediu cotacao"},
-                "call-exchange",
-                "",
-            )
-
-        previous = _previous_assistant(messages, last_human_index)
-        previous_norm = normalize_text(previous)
-        if _offered_interview(previous_norm) and _accepts_interview(normalized):
-            return _tool_message("transfer_to_interview", {}, "call-interview", "")
-        if "registre o pedido" in previous_norm and _is_short_confirmation(normalized):
-            offered = parse_requested_amount(previous)
-            if offered is not None:
-                return _tool_message(
-                    "request_credit_limit_increase",
-                    {"novo_limite_solicitado": offered},
-                    "call-increase",
-                    "",
-                )
-        if looks_like_ceiling_question(last_human):
-            return _tool_message("check_credit_limit", {}, "call-limit", "")
-
-        amount = parse_requested_amount(last_human)
-        if amount is not None and not _looks_like_profile(normalized):
-            return _tool_message(
-                "request_credit_limit_increase",
-                {"novo_limite_solicitado": amount},
-                "call-increase",
-                "",
-            )
-        if _looks_like_profile(normalized):
-            return _tool_message("check_credit_limit", {}, "call-limit", "")
-        if _wants_increase(normalized) or (
-            _is_short_confirmation(normalized) and "pedido de aumento" in previous_norm
-        ):
-            return AIMessage(content=ASK_AMOUNT)
-        return _tool_message("check_credit_limit", {}, "call-limit", "")
-
-
-def _message_text(message: BaseMessage) -> str:
-    content = message.content
-    return content if isinstance(content, str) else str(content)
-
-
-def _tool_message(name: str, args: dict[str, Any], call_id: str, content: str) -> AIMessage:
-    return AIMessage(
-        content=content,
-        tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
+def _increase(amount: float, call_id: str) -> AIMessage:
+    return tool_call(
+        "request_credit_limit_increase",
+        {"novo_limite_solicitado": amount},
+        call_id,
     )
 
 
-def _previous_assistant(messages: list[BaseMessage], last_human_index: int) -> str:
-    for message in reversed(messages[:last_human_index]):
-        if isinstance(message, AIMessage) and _message_text(message).strip():
-            return _message_text(message)
-    return ""
+def _approved(amount_label: str) -> AIMessage:
+    return AIMessage(
+        content=(
+            "Sua solicitação foi aprovada. "
+            f"Seu limite foi aumentado para {amount_label}."
+        )
+    )
 
 
-def _wants_end(normalized: str) -> bool:
-    return any(hint in normalized for hint in ("encerrar", "pode sair", "tchau", "ate logo"))
-
-
-def _wants_exchange(normalized: str) -> bool:
-    if "limite" in normalized or "aument" in normalized:
-        return False
-    return any(hint in normalized for hint in ("cotacao", "cambio", "dolar", "euro", "libra", "moeda"))
-
-
-def _wants_increase(normalized: str) -> bool:
-    return any(hint in normalized for hint in ("aument", "solicito", "solicitar", "novo limite"))
-
-
-def _offered_interview(previous: str) -> bool:
-    return "perguntas rapidas" in previous or "recalcular seu score" in previous
-
-
-def _accepts_interview(normalized: str) -> bool:
-    if re.search(r"\bsim\b", normalized):
-        return True
-    return any(hint in normalized for hint in ("vamos", "entrevista", "atualizar meu", "atualizar o score"))
-
-
-_CONFIRMATIONS = {
-    "sim",
-    "ok",
-    "okay",
-    "pode",
-    "quero",
-    "claro",
-    "isso",
-    "vamos",
-    "por favor",
-    "pode ser",
-    "quero sim",
-    "sim quero",
-    "pode sim",
-    "sim pode",
-    "ta",
-    "tudo bem",
-    "beleza",
-}
-
-
-def _is_short_confirmation(normalized: str) -> bool:
-    cleaned = re.sub(r"[^a-z\s]", "", normalized).strip()
-    return cleaned in _CONFIRMATIONS
-
-
-def _looks_like_profile(normalized: str) -> bool:
-    if any(hint in normalized for hint in ("limite", "aument", "solicito")):
-        return False
-    return any(hint in normalized for hint in ("renda", "despesas", "dependente", "divida", "clt", "mei"))
-
-
-def _graph(tmp_path: Path, row: str, interview_node: Any | None = None):
+def _graph(
+    tmp_path: Path,
+    row: str,
+    replies: list[AIMessage],
+    interview_node: Any | None = None,
+):
     repo = _seed(tmp_path, row)
     graph = build_bank_graph(
         checkpointer=InMemorySaver(),
-        llm=_CreditChatLLM(),  # type: ignore[arg-type]
+        llm=Scripted(replies),  # type: ignore[arg-type]
         client_repo=repo,
         interview_node=interview_node,
     )
@@ -237,7 +104,14 @@ def _all_ai(graph: Any, config: dict[str, Any]) -> str:
 
 def test_credit_limit_query(tmp_path: Path) -> None:
     row = "33344455566,Carla Mendes,1993-02-08,3000.00,450"
-    graph, config, _repo = _graph(tmp_path, row)
+    graph, config, _repo = _graph(
+        tmp_path,
+        row,
+        [
+            tool_call("check_credit_limit", {}, "limit"),
+            AIMessage(content="Seu limite de crédito disponível é R$ 3.000,00."),
+        ],
+    )
     _open(graph, config, row, "qual é o meu limite atual?")
     reply = _last_ai(graph, config)
     assert "R$ 3.000,00" in reply
@@ -247,7 +121,11 @@ def test_credit_limit_query(tmp_path: Path) -> None:
 
 def test_credit_increase_approved_persists_both_csvs(tmp_path: Path) -> None:
     row = "44455566677,Diego Rocha,1988-09-30,2000.00,750"
-    graph, config, repo = _graph(tmp_path, row)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [_increase(10000, "increase"), _approved("R$ 10.000,00")],
+    )
     _open(graph, config, row, "Quero aumentar meu limite para R$ 10.000,00")
     reply = _last_ai(graph, config).lower()
     assert "aprovada" in reply or "aumentado" in reply
@@ -263,7 +141,17 @@ def test_credit_increase_approved_persists_both_csvs(tmp_path: Path) -> None:
 
 def test_credit_confirmation_after_offer_asks_for_amount(tmp_path: Path) -> None:
     row = "44455566677,Diego Fernandes Rocha,1988-09-30,8000.00,780"
-    graph, config, repo = _graph(tmp_path, row)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [
+            tool_call("check_credit_limit", {}, "limit"),
+            AIMessage(content="Seu limite de crédito disponível é R$ 8.000,00."),
+            AIMessage(content=ASK_NEW_LIMIT),
+            _increase(10000, "increase"),
+            _approved("R$ 10.000,00"),
+        ],
+    )
     _open(graph, config, row, "LIMITE DE CREDITO")
     assert "R$ 8.000,00" in _last_ai(graph, config)
 
@@ -279,7 +167,11 @@ def test_credit_confirmation_after_offer_asks_for_amount(tmp_path: Path) -> None
 
 def test_credit_increase_rejected_offers_interview(tmp_path: Path) -> None:
     row = "11122233344,Ana Clara Silva,1990-05-20,1000.00,250"
-    graph, config, repo = _graph(tmp_path, row)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [_increase(5000, "increase"), AIMessage(content=REJECTED_WITH_QUESTIONS)],
+    )
     _open(graph, config, row, "Quero aumentar meu limite para R$ 5.000,00")
     reply = _last_ai(graph, config).lower()
     assert "rejeitado" in reply
@@ -294,13 +186,30 @@ def test_credit_increase_rejected_offers_interview(tmp_path: Path) -> None:
 
 def test_credit_interview_accept_and_decline(tmp_path: Path) -> None:
     row = "11122233344,Ana Clara Silva,1990-05-20,1000.00,250"
-    accept_graph, accept_config, _repo = _graph(tmp_path / "accept", row)
+    accept_graph, accept_config, _repo = _graph(
+        tmp_path / "accept",
+        row,
+        [
+            _increase(5000, "increase"),
+            AIMessage(content=REJECTED_WITH_QUESTIONS),
+            tool_call("transfer_to_interview", {}, "interview"),
+            AIMessage(content="Qual é a sua renda mensal aproximada?"),
+        ],
+    )
     _open(accept_graph, accept_config, row, "Quero aumentar meu limite para R$ 5.000,00")
     accept_graph.invoke({"messages": [HumanMessage(content="sim, vamos fazer")]}, config=accept_config)
     assert accept_graph.get_state(accept_config).values["active_agent"] == "interview"
     assert "agente de" not in _all_ai(accept_graph, accept_config).lower()
 
-    decline_graph, decline_config, _repo = _graph(tmp_path / "decline", row)
+    decline_graph, decline_config, _repo = _graph(
+        tmp_path / "decline",
+        row,
+        [
+            _increase(5000, "decline-increase"),
+            AIMessage(content=REJECTED_WITH_QUESTIONS),
+            tool_call("end_conversation", {"reason": "credit_completed"}, "end"),
+        ],
+    )
     _open(decline_graph, decline_config, row, "Quero aumentar meu limite para R$ 5.000,00")
     decline_graph.invoke(
         {"messages": [HumanMessage(content="não, obrigado, pode encerrar")]},
@@ -313,7 +222,26 @@ def test_credit_interview_accept_and_decline(tmp_path: Path) -> None:
 
 def test_credit_invalid_amount_writes_nothing(tmp_path: Path) -> None:
     row = "33344455566,Carla Mendes,1993-02-08,5000.00,620"
-    graph, config, repo = _graph(tmp_path, row)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [
+            _increase(3000, "below"),
+            AIMessage(
+                content=(
+                    "Seu limite atual de R$ 5.000,00 já cobre ou supera o valor informado. "
+                    "Para um aumento, peça um valor maior em reais."
+                )
+            ),
+            _increase(-500, "negative"),
+            AIMessage(
+                content=(
+                    "Preciso de um valor numérico positivo em reais, maior do que o seu limite atual "
+                    "de R$ 5.000,00."
+                )
+            ),
+        ],
+    )
     _open(graph, config, row, "Quero aumentar meu limite para R$ 3.000,00")
     graph.invoke({"messages": [HumanMessage(content="quero -500")]}, config=config)
     assert LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv").list_all() == []
@@ -326,7 +254,7 @@ def test_credit_invalid_amount_writes_nothing(tmp_path: Path) -> None:
 
 def test_credit_blocks_other_customer_cpf(tmp_path: Path) -> None:
     row = "11122233344,Ana Clara Silva,1990-05-20,1000.00,250"
-    graph, config, _repo = _graph(tmp_path, row)
+    graph, config, _repo = _graph(tmp_path, row, [])
     _open(graph, config, row, "Consulta o limite do CPF 999.888.777-66")
     assert "conta autenticada" in _last_ai(graph, config).lower()
     assert LimitRequestRepository(tmp_path / "solicitacoes_aumento_limite.csv").list_all() == []
@@ -354,7 +282,16 @@ def test_credit_reanalyzes_pending_request_after_interview(tmp_path: Path) -> No
             },
         )
 
-    graph, config, repo = _graph(tmp_path, row, interview_node=interview_node)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [
+            _increase(5000, "increase"),
+            AIMessage(content=REJECTED_WITH_QUESTIONS),
+            tool_call("transfer_to_interview", {}, "interview"),
+        ],
+        interview_node=interview_node,
+    )
     _open(graph, config, row, "Quero aumentar meu limite para R$ 5.000,00")
     graph.invoke({"messages": [HumanMessage(content="sim, vamos fazer")]}, config=config)
     snapshot = graph.get_state(config)
@@ -371,7 +308,19 @@ def test_credit_reanalyzes_pending_request_after_interview(tmp_path: Path) -> No
 
 def test_credit_above_table_ceiling_does_not_offer_interview(tmp_path: Path) -> None:
     row = "33344455566,Carla Mendes Oliveira,1993-02-08,5000.00,620"
-    graph, config, repo = _graph(tmp_path, row)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [
+            _increase(40000, "increase"),
+            AIMessage(
+                content=(
+                    "Seu pedido foi rejeitado. O maior limite desta tabela é R$ 30.000,00, "
+                    "então esse valor não pode ser aprovado por atualização de score."
+                )
+            ),
+        ],
+    )
     _open(graph, config, row, "quero 40 mil")
     reply = _last_ai(graph, config).lower()
     assert "rejeitado" in reply
@@ -405,7 +354,16 @@ def test_credit_reanalysis_rejection_does_not_offer_interview(tmp_path: Path) ->
             },
         )
 
-    graph, config, repo = _graph(tmp_path, row, interview_node=interview_node)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [
+            _increase(5000, "increase"),
+            AIMessage(content=REJECTED_WITH_QUESTIONS),
+            tool_call("transfer_to_interview", {}, "interview"),
+        ],
+        interview_node=interview_node,
+    )
     _open(graph, config, row, "Quero aumentar meu limite para R$ 5.000,00")
     graph.invoke({"messages": [HumanMessage(content="sim, vamos fazer")]}, config=config)
     reply = _last_ai(graph, config).lower()
@@ -422,7 +380,25 @@ def test_credit_reanalysis_rejection_does_not_offer_interview(tmp_path: Path) ->
 
 def test_ceiling_question_does_not_increase_until_confirmation(tmp_path: Path) -> None:
     row = "22233344455,Bruno Henrique Costa,1985-11-12,2500.00,555"
-    graph, config, repo = _graph(tmp_path, row)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [
+            _increase(20000, "too-high"),
+            AIMessage(
+                content="Seu pedido foi rejeitado. O limite máximo para o seu score atual é R$ 7.000,00."
+            ),
+            tool_call("check_credit_limit", {}, "ceiling"),
+            AIMessage(
+                content=(
+                    "Sim. Com o seu score atual, você pode solicitar até R$ 7.000,00. "
+                    "Quer que eu registre o pedido nesse valor?"
+                )
+            ),
+            _increase(7000, "confirm"),
+            _approved("R$ 7.000,00"),
+        ],
+    )
     _open(graph, config, row, "quero aumentar meu limite para 20 mil")
     assert "7.000,00" in _last_ai(graph, config)
 
@@ -476,7 +452,11 @@ def test_credit_history_omits_tool_calls_without_responses() -> None:
 
 def test_explicit_seven_thousand_request_is_approved(tmp_path: Path) -> None:
     row = "22233344455,Bruno Henrique Costa,1985-11-12,2500.00,555"
-    graph, config, repo = _graph(tmp_path, row)
+    graph, config, repo = _graph(
+        tmp_path,
+        row,
+        [_increase(7000, "increase"), _approved("R$ 7.000,00")],
+    )
     _open(graph, config, row, "quero 7 mil")
     assert "aprovada" in _last_ai(graph, config).lower()
     assert repo.find_by_cpf("22233344455").limite_atual == 7000.0  # type: ignore[union-attr]

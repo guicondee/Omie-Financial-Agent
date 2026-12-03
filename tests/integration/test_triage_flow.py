@@ -16,6 +16,7 @@ from src.agents.triage.rules import TriageExtraction, extract_triage_fallback
 from src.domain.exceptions import DataRepositoryError
 from src.domain.models import ExchangeQuote
 from src.repositories.client_repo import ClientRepository
+from tests.integration.scripted_llm import Scripted
 
 
 class _FakeStructuredRunnable:
@@ -30,7 +31,7 @@ class _FakeStructuredRunnable:
         return extract_triage_fallback(user_msg)
 
 
-class _StubExchangeService:
+class _StubAwesomeApiClient:
     def get_quote(self, currency: str = "USD") -> ExchangeQuote:
         return ExchangeQuote(
             code="USD",
@@ -46,21 +47,15 @@ class _StubExchangeService:
 
 
 class _FakeTriageLLM:
-    def __init__(self, mode: str = "normal") -> None:
+    def __init__(self, mode: str = "normal", replies: list[AIMessage] | None = None) -> None:
         self.mode = mode
+        self.scripted = Scripted(replies or [])
 
     def with_structured_output(self, _schema: type[TriageExtraction]) -> _FakeStructuredRunnable:
         return _FakeStructuredRunnable(mode=self.mode)
 
-    def bind_tools(self, tools: list[Any]) -> Any:
-        names = {getattr(tool, "name", "") for tool in tools}
-        if "get_exchange_rate" in names:
-            from tests.integration.test_exchange_flow import _ExchangeChatLLM
-
-            return _ExchangeChatLLM()
-        from tests.integration.test_credit_flow import _CreditChatLLM
-
-        return _CreditChatLLM()
+    def bind_tools(self, _tools: list[Any]) -> Scripted:
+        return self.scripted
 
 
 def _seed_repo(tmp_path: Path) -> ClientRepository:
@@ -78,14 +73,15 @@ def _build_test_graph(
     tmp_path: Path,
     llm_mode: str = "normal",
     llm: Any | None = None,
+    replies: list[AIMessage] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     repo = _seed_repo(tmp_path)
     checkpointer = InMemorySaver()
     graph = build_bank_graph(
         checkpointer=checkpointer,
-        llm=llm or _FakeTriageLLM(mode=llm_mode),  # type: ignore[arg-type]
+        llm=llm or _FakeTriageLLM(mode=llm_mode, replies=replies),  # type: ignore[arg-type]
         client_repo=repo,
-        exchange_service=_StubExchangeService(),  # type: ignore[arg-type]
+        exchange_client=_StubAwesomeApiClient(),  # type: ignore[arg-type]
     )
     config = {"configurable": {"thread_id": "test-triage-thread"}}
     return graph, config
@@ -100,7 +96,10 @@ def _last_ai_text(graph: Any, config: dict[str, Any]) -> str:
 
 def test_triage_happy_path_step_by_step_handoff_to_credit(tmp_path: Path) -> None:
     """CA-001.1: saudacao -> CPF -> DOB -> autenticacao -> intencao -> handoff implicito para credit."""
-    graph, config = _build_test_graph(tmp_path)
+    graph, config = _build_test_graph(
+        tmp_path,
+        replies=[AIMessage(content="Posso consultar o seu limite.")],
+    )
 
     # Turno 0: saudacao + breakpoint
     graph.invoke(create_initial_state(), config=config)
@@ -193,9 +192,15 @@ def test_triage_exit_mid_flow(tmp_path: Path) -> None:
 
 def test_triage_anticipated_intent_hands_off_same_turn(tmp_path: Path) -> None:
     """CA-001.5: intencao mencionada antes da autenticacao dispara handoff direto no mesmo turno."""
-    from tests.integration.test_exchange_flow import _ExchangeChatLLM
+    from tests.integration.scripted_llm import tool_call
 
-    graph, config = _build_test_graph(tmp_path, llm=_ExchangeChatLLM())
+    graph, config = _build_test_graph(
+        tmp_path,
+        replies=[
+            tool_call("get_exchange_rate", {"currency": "USD"}, "quote"),
+            AIMessage(content="A cotação do dólar é R$ 5,82 na compra e R$ 5,84 na venda."),
+        ],
+    )
     graph.invoke(create_initial_state(), config=config)
 
     graph.invoke(
@@ -284,7 +289,7 @@ def test_triage_csv_error_does_not_burn_attempt(
         checkpointer=InMemorySaver(),
         llm=_FakeTriageLLM(),  # type: ignore[arg-type]
         client_repo=repo,
-        exchange_service=_StubExchangeService(),  # type: ignore[arg-type]
+        exchange_client=_StubAwesomeApiClient(),  # type: ignore[arg-type]
     )
     config = {"configurable": {"thread_id": "test-triage-io-error"}}
 

@@ -38,7 +38,7 @@ from src.guardrails.runner import (
     run_input_guardrails,
     run_output_guardrails,
 )
-from src.services.exchange_service import ExchangeService
+from src.services.awesomeapi import AwesomeApiClient
 
 logger = get_logger(__name__)
 
@@ -54,7 +54,7 @@ def _execution(name: str, args: dict[str, Any], output: str) -> TurnToolExecutio
 
 
 def build_exchange_node(
-    service: ExchangeService | None = None,
+    exchange_client: AwesomeApiClient | None = None,
     *,
     llm: Any | None = None,
     llm_factory: Callable[[], Any] | None = None,
@@ -63,8 +63,8 @@ def build_exchange_node(
 ) -> Callable[[BankAgentState], dict[str, Any] | Command[Any]]:
     """Cria o no de cambio. O modelo escolhe a tool e este no executa a chamada."""
     cfg = settings or get_settings()
-    exchange_service = service or ExchangeService()
-    tools = make_exchange_tools(exchange_service)
+    client = exchange_client or AwesomeApiClient()
+    tools = make_exchange_tools(client)
     tool_map = {item.name: item for item in tools}
 
     def _farewell(response: AIMessage, state: BankAgentState, executions: list[TurnToolExecution]) -> str:
@@ -126,10 +126,19 @@ def build_exchange_node(
         return message_text(follow_up).strip(), extra
 
     def exchange_node(state: BankAgentState) -> dict[str, Any] | Command[Any]:
-        """Loop ReAct: o modelo escolhe a tool, o Python executa e o guardrail confere a frase."""
+        """Loop ReAct: o modelo escolhe a tool, o Python executa e o guardrail confere a frase.
+
+        O nó roda do zero a cada turno em que o grafo entra em "exchange". Ordem de decisão:
+          1. Sessão encerrada: não responde.
+          2. Guardrail de entrada e modelo disponível.
+          3. Loop: o modelo consulta a cotação, transfere para o crédito ou encerra.
+          4. Guardrail de saída confere a frase contra o JSON da cotação.
+        """
+        # Porta 1: a conversa já terminou, então o grafo para aqui.
         if state.get("session_ended"):
             return Command(goto=END)
 
+        # Guardrail de entrada: texto vazio, injeção de prompt etc.
         user_text = last_human_text(state)
         guard = run_input_guardrails("exchange", user_text or "cotacao", state)
         if not guard.allowed:
@@ -143,7 +152,9 @@ def build_exchange_node(
                 "active_agent": "exchange",
             }
 
+        # Nome do cliente, usado só na frase de fallback da cotação.
         client_name = str((state.get("client_data") or {}).get("nome") or "")
+        # Modelo: o injetado no teste ou a factory DeepSeek/Gemini. Sem chave, responde instabilidade.
         try:
             model = resolve_llm(
                 llm=llm,
@@ -158,15 +169,23 @@ def build_exchange_node(
                 "active_agent": "exchange",
             }
 
-        bound = model.bind_tools(tools)
+        bound = model.bind_tools(tools)  # só as tools do câmbio aparecem para o modelo
+
+        # Conversa enviada ao modelo: prompt do sistema + histórico só com texto.
         conversation: list[BaseMessage] = [
             SystemMessage(content=exchange_system_prompt(state)),
             *history_for_model(state),
         ]
-        traced: list[BaseMessage] = []
-        executions: list[TurnToolExecution] = []
-        final_text = ""
 
+        # Estado acumulado durante o loop abaixo:
+        traced: list[BaseMessage] = []  # chamadas e retornos das tools, para o rastreio
+        executions: list[TurnToolExecution] = []  # tools executadas neste turno (guardrail, evals)
+        final_text = ""  # frase do modelo quando ele responde sem pedir tool
+
+        # Loop ReAct, até MAX_EXCHANGE_STEPS voltas. Cada volta:
+        #   - o modelo responde com texto (fim do loop) ou com tool_calls;
+        #   - cada tool é executada e o JSON volta ao modelo como ToolMessage;
+        #   - transfer_to_credit e end_conversation saem do loop no mesmo turno via Command.
         for _step in range(MAX_EXCHANGE_STEPS):
             try:
                 response = bound.invoke(conversation)
@@ -206,12 +225,14 @@ def build_exchange_node(
                 traced.append(tool_message)
                 logger.info("exchange tool=%s status=%s", name, execution.output_data.get("status"))
 
+                # Cliente pediu limite de crédito: o crédito assume o turno, sem anunciar troca.
                 if name == "transfer_to_credit":
                     logger.info("Handoff implicito: exchange -> credit")
                     return Command(
                         goto="credit",
                         update={"active_agent": "credit"},
                     )
+                # Cliente quer encerrar: usa a despedida do modelo se passar no guardrail.
                 if name == "end_conversation":
                     farewell = _farewell(response, state, executions)
                     ended = build_end_command(
@@ -222,9 +243,11 @@ def build_exchange_node(
                     update["active_agent"] = "exchange"
                     return Command(goto=END, update=update)
 
+        # O modelo não escreveu frase final (só chamou a tool): monta a frase pelo JSON da cotação.
         if not final_text:
             final_text = text_from_executions(executions, client_name)
 
+        # Tools chamadas na volta de correção. Entram no metadata junto com as do turno.
         retry_log: list[TurnToolExecution] = []
 
         def _retry(correction_prompt: str) -> tuple[str, list[TurnToolExecution]]:

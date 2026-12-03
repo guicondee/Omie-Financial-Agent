@@ -1,27 +1,12 @@
-"""Ferramenta global de encerramento e utilitarios compartilhados entre agentes."""
+"""Utilitarios de mensagem e encerramento compartilhados entre os agentes."""
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from langchain_core.messages import AIMessage
-from langchain_core.tools import tool
 from langgraph.graph import END
 from langgraph.types import Command
-
-
-@tool
-def end_conversation(reason: str = "user_requested") -> str:
-    """Encerra o atendimento atual quando o cliente solicita sair ou conclui sua demanda."""
-    return json.dumps(
-        {
-            "action": "end_conversation",
-            "session_ended": True,
-            "reason": reason,
-        },
-        ensure_ascii=False,
-    )
 
 
 def assistant_message(

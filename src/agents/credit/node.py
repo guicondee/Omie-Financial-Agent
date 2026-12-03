@@ -82,19 +82,27 @@ def build_credit_node(
     scores = score_repo or ScoreLimitRepository(data_dir / "score_limite.csv")
     requests = request_repo or LimitRequestRepository(data_dir / "solicitacoes_aumento_limite.csv")
 
+    def _refresh_client(cpf: str, updates: dict[str, Any]) -> None:
+        """Relê o cliente no CSV para o estado. Se o CSV falhar, mantém o perfil que já havia."""
+        try:
+            fresh = clients.find_by_cpf(cpf)
+        except DataRepositoryError:
+            logger.error("Falha ao reler o perfil do cliente autenticado apos a tool.")
+            return
+        if fresh is not None:
+            updates["client_data"] = client_profile(fresh)
+
     def _apply_public(public: dict[str, Any], updates: dict[str, Any], cpf: str) -> None:
         """Atualiza perfil, pedido pendente e intenção a partir do JSON público da tool."""
         status = str(public.get("status") or "")
         if status == "ok" and "limite_atual" in public:
-            fresh = clients.find_by_cpf(cpf)
-            if fresh is not None:
-                updates["client_data"] = client_profile(fresh)
+            _refresh_client(cpf, updates)
             return
         if status not in {"aprovado", "rejeitado", "invalid_value", "error"}:
             return
-        fresh = clients.find_by_cpf(cpf)
-        if fresh is not None:
-            updates["client_data"] = client_profile(fresh)
+        # Com status "error" nada foi gravado: reler o CSV só repetiria a falha da tool.
+        if status != "error":
+            _refresh_client(cpf, updates)
         updates["pending_intent"] = None
         if status == "aprovado":
             updates["pending_limit_request"] = None
@@ -135,14 +143,33 @@ def build_credit_node(
         return merged
 
     def credit_node(state: BankAgentState) -> dict[str, Any] | Command[Any]:
-        """Loop ReAct do crédito. A reanálise depois da entrevista não espera o modelo."""
+        """Loop ReAct do crédito. A reanálise depois da entrevista não espera o modelo.
+
+        O nó roda do zero a cada turno em que o grafo entra em "credit". Ordem de decisão:
+          1. Sessão encerrada: não responde.
+          2. Volta da entrevista (pending_intent == "reanalyze_limit"): resolve sozinho, sem modelo.
+          3. Qualquer outro turno: guardrail de entrada, modelo, tools e guardrail de saída.
+        """
+        # Porta 1: a conversa já terminou, então o grafo para aqui.
         if state.get("session_ended"):
             return Command(goto=END)
 
+        # O CPF vem do estado autenticado pela triagem. Nunca da fala do cliente nem do modelo.
         client_data = state.get("client_data") or {}
         cpf = str(client_data.get("cpf") or "")
+
+        # Porta 2: o cliente acabou de voltar da ENTREVISTA, com o score já recalculado.
+        # Quem grava pending_intent="reanalyze_limit" é interview/node.py, quando o submit do
+        # score dá certo e existe um pedido de limite guardado. Isso acontece no mesmo turno da
+        # entrevista, sem nova fala do cliente. Por isso este bloco não chama o modelo: a frase
+        # sai dos números das regras. Sem cpf não dá para reler o cliente, então cai no fluxo
+        # normal mais abaixo, que trata a falta de sessão autenticada.
+        # (A triagem também usa pending_intent, mas com "credit" ou "exchange". Daí o ==.)
         if state.get("pending_intent") == REANALYZE_INTENT and cpf:
+            # Valor pedido antes da entrevista e rejeitado (ex.: 5000). None se não havia pedido.
             pending_amount = state.get("pending_limit_request")
+
+            # Caso A: entrevista sem pedido pendente. Só mostra limite e score novos.
             if pending_amount is None:
                 try:
                     payload = check_credit_limit(cpf, clients)
@@ -157,6 +184,10 @@ def build_credit_node(
                 text = render_tool_reply(public)
                 return _finish(state, text, [execution], updates, None)
 
+            # Caso B: havia um pedido rejeitado. Repete o MESMO valor com o score novo.
+            # allow_interview=False evita oferecer outra entrevista logo depois da primeira.
+            # announce_score=True faz a frase citar o score novo antes do resultado do pedido.
+            # O _finish recebe retry_fn=None: sem frase livre do modelo, não há o que reescrever.
             try:
                 raw = request_credit_limit_increase(
                     cpf=cpf,
@@ -180,6 +211,9 @@ def build_credit_node(
             text = render_tool_reply(public, announce_score=True)
             return _finish(state, text, [execution], updates, None)
 
+        # ---- Turno normal: a partir daqui o modelo conversa e escolhe as tools. ----
+
+        # Guardrail de entrada: texto vazio, injeção de prompt, CPF de terceiros etc.
         user_text = last_human_text(state)
         guard = run_input_guardrails("credit", user_text or "limite", state)
         if not guard.allowed:
@@ -193,6 +227,7 @@ def build_credit_node(
                 "active_agent": "credit",
             }
 
+        # Sem CPF autenticado nenhuma tool pode rodar: pede a identificação de novo.
         if not cpf:
             return _finish(
                 state,
@@ -203,6 +238,7 @@ def build_credit_node(
                 None,
             )
 
+        # Modelo: o injetado no teste ou a factory DeepSeek/Gemini. Sem chave, responde instabilidade.
         try:
             model = resolve_llm(
                 llm=llm,
@@ -214,25 +250,34 @@ def build_credit_node(
             logger.error("Modelo indisponivel para o atendimento de credito.")
             return _finish(state, CREDIT_UNAVAILABLE, [], {}, None)
 
+        # As tools nascem neste turno com o CPF fechado dentro delas. O modelo nunca o informa.
         tools = make_credit_tools(cpf, clients=clients, scores=scores, requests=requests)
-        tool_map = {item.name: item for item in tools}
-        bound = model.bind_tools(tools)
+        tool_map = {item.name: item for item in tools}  # nome -> tool, para executar a escolha
+        bound = model.bind_tools(tools)  # só estas tools aparecem para o modelo
+
+        # Conversa enviada ao modelo: prompt do sistema + histórico só com texto.
         conversation: list[BaseMessage] = [
             SystemMessage(content=credit_system_prompt(state)),
             *history_for_model(state),
         ]
-        executions: list[TurnToolExecution] = []
-        updates = {}
-        final_text = ""
+
+        # Estado acumulado durante o loop abaixo:
+        executions: list[TurnToolExecution] = []  # tools executadas neste turno (guardrail, evals)
+        updates = {}  # mudanças no estado do grafo (client_data, pending_*) vindas das tools
+        final_text = ""  # frase do modelo quando ele responde sem pedir tool
 
         def _consume(name: str, args: dict[str, Any], output: str) -> Command[Any] | None:
             """Aplica o efeito da tool. Transferência e encerramento saem do loop."""
             execution = _execution(name, args, output)
             executions.append(execution)
             logger.info("credit tool=%s status=%s", name, execution.output_data.get("status"))
+            # Consulta e pedido mudam o estado (perfil, pedido pendente). O loop continua.
             if name in {"check_credit_limit", "request_credit_limit_increase"}:
                 _apply_public(execution.output_data, updates, cpf)
+            # Cliente aceitou a entrevista: sai do loop e entrega o turno ao nó "interview".
             if name == "transfer_to_interview":
+                # O valor a reanalisar depois: o que acabou de ser guardado neste turno (se o
+                # pedido rejeitado veio na mesma volta) ou o que já estava no estado.
                 pending = (
                     updates["pending_limit_request"]
                     if "pending_limit_request" in updates
@@ -261,9 +306,11 @@ def build_credit_node(
                     handoff["client_data"] = updates["client_data"]
                 logger.info("Handoff implicito: credit -> interview")
                 return Command(goto="interview", update=handoff)
+            # Cliente pediu cotação: o câmbio assume o turno, sem anunciar troca de atendente.
             if name == "transfer_to_exchange":
                 logger.info("Handoff implicito: credit -> exchange")
                 return Command(goto="exchange", update={"active_agent": "exchange"})
+            # Cliente quer encerrar: marca session_ended e leva o grafo ao fim.
             if name == "end_conversation":
                 ended = build_end_command(
                     CREDIT_FAREWELL,
@@ -309,6 +356,10 @@ def build_credit_node(
                 follow_up = AIMessage(content=message_text(follow_up))
             return message_text(follow_up).strip(), extra
 
+        # Loop ReAct, até MAX_CREDIT_STEPS voltas. Cada volta:
+        #   - o modelo responde com texto (fim do loop) ou com tool_calls;
+        #   - cada tool é executada e o JSON volta ao modelo como ToolMessage;
+        #   - transferência e encerramento saem do loop no mesmo turno via Command.
         for _step in range(MAX_CREDIT_STEPS):
             try:
                 response = bound.invoke(conversation)
@@ -339,9 +390,11 @@ def build_credit_node(
                 if command is not None:
                     return command
 
+        # O modelo não escreveu frase final (só chamou tools): monta a frase pelo JSON da tool.
         if not final_text:
             final_text = text_from_executions(executions, user_text)
 
+        # Tools chamadas na volta de correção. O _finish as junta ao metadata da mensagem.
         retry_log: list[TurnToolExecution] = []
 
         def _retry(correction_prompt: str) -> tuple[str, list[TurnToolExecution]]:
@@ -350,8 +403,10 @@ def build_credit_node(
             retry_log.extend(extra)
             return text, extra
 
+        # Saída única: guardrail de saída (com retry), metadata das tools e mensagem ao cliente.
         return _finish(state, final_text, executions, updates, _retry, retry_log)
 
+    # Expostos para os evals lerem qual prompt e quais tools este nó usa.
     credit_node.system_prompt = CREDIT_SYSTEM_PROMPT  # type: ignore[attr-defined]
     credit_node.tool_schema = {  # type: ignore[attr-defined]
         "check_credit_limit": "Le nome, limite_atual, score_credito e limite_maximo_permitido.",

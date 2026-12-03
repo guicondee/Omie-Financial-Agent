@@ -20,9 +20,6 @@ CREDIT_UNAVAILABLE = (
 INTERVIEW_HANDOFF = (
     "Vamos atualizar seu perfil com algumas perguntas rápidas sobre sua situação financeira."
 )
-ASK_AMOUNT = (
-    "Qual novo limite você gostaria de solicitar? Informe um valor em reais maior do que o seu limite atual."
-)
 _INTERVIEW_OFFER = (
     "Posso fazer algumas perguntas rápidas sobre sua situação financeira agora mesmo "
     "para recalcular seu score e reavaliar esse limite. Gostaria de prosseguir?"

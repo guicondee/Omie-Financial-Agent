@@ -80,19 +80,8 @@ def resolve_currency_code(raw: str) -> str:
     )
 
 
-def find_currency_in_text(text: str) -> str | None:
-    """Localiza a ultima moeda mencionada em um texto livre."""
-    normalized = normalize_text(text)
-    found: tuple[int, str] | None = None
-    for alias, code in _CURRENCY_ALIASES:
-        match = re.search(rf"(?<![a-z]){re.escape(alias)}(?![a-z])", normalized)
-        if match and (found is None or match.start() >= found[0]):
-            found = (match.start(), code)
-    return found[1] if found else None
-
-
-class ExchangeService:
-    """Consulta pares MOEDA-BRL na AwesomeAPI com timeout e erros tipados."""
+class AwesomeApiClient:
+    """Cliente HTTP da AwesomeAPI para pares MOEDA-BRL, com timeout e erros tipados."""
 
     def __init__(
         self,
