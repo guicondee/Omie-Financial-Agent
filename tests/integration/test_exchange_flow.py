@@ -1,4 +1,14 @@
-"""Fluxo Triagem -> Cambio, erros da AwesomeAPI e encerramento (CA-002.5)."""
+"""Fluxo Triagem -> Cambio, erros da AwesomeAPI e encerramento (CA-002.5).
+
+Como ler estes testes:
+- Os testes de fluxo completo (`test_triage_to_exchange_quote_then_end` e
+  `test_exchange_reports_unavailable_api_without_crashing`) usam o grafo real, o
+  `AwesomeApiClient` real e o `respx`, que intercepta a chamada HTTP e devolve a resposta
+  combinada no teste (200 com cotação ou 503). Nenhuma requisição sai para a internet.
+- Os outros testes chamam o nó do câmbio direto (`node(state)`), sem o grafo, para olhar só
+  o que ele devolve: um `dict` (resposta) ou um `Command` (passou a vez para outro agente).
+- O modelo é o `Scripted`: a lista de respostas é a ordem das chamadas ao modelo.
+"""
 
 from __future__ import annotations
 
@@ -21,7 +31,9 @@ from src.services.awesomeapi import AwesomeApiClient
 from tests.integration.scripted_llm import Scripted, tool_call
 from tests.integration.test_triage_flow import _seed_repo
 
+# URL que o AwesomeApiClient chama para o dólar. O respx intercepta exatamente esta.
 AWESOME_USD = "https://economia.awesomeapi.com.br/json/last/USD-BRL"
+# Falas prontas do "modelo" (o texto exato não importa, só o que o fluxo faz depois).
 QUOTE = (
     "A cotação atual de Dólar Americano/Real Brasileiro é "
     "R$ 5,82 na compra e R$ 5,84 na venda."
@@ -30,6 +42,7 @@ UNAVAILABLE = "O serviço de cotação em tempo real está temporariamente indis
 
 
 def _usd_payload() -> dict:
+    """Corpo JSON que a AwesomeAPI devolveria para USD-BRL (compra 5.82, venda 5.84)."""
     return {
         "USDBRL": {
             "code": "USD",
@@ -46,13 +59,18 @@ def _usd_payload() -> dict:
 
 
 class _StructuredTriage:
+    """Extração da triagem sem LLM: usa a regex de produção (`extract_triage_fallback`)."""
+
     def invoke(self, messages: list[Any]) -> TriageExtraction:
         user_msg = str(messages[-1].content).split("Mensagem do cliente:", 1)[-1].strip()
         return extract_triage_fallback(user_msg)
 
 
 class _TriageAndTools:
-    """A triagem extrai por regex. As tools do câmbio saem da lista roteirizada."""
+    """LLM falso de duas faces: a triagem extrai por regex e o câmbio segue a lista roteirizada.
+
+    `with_structured_output` é o caminho da triagem; `bind_tools` é o caminho do agente ReAct.
+    """
 
     def __init__(self, replies: list[AIMessage]) -> None:
         self.scripted = Scripted(replies)
@@ -65,10 +83,13 @@ class _TriageAndTools:
 
 
 def _quote_then(*extra: AIMessage) -> list[AIMessage]:
+    """Roteiro padrão do câmbio: (1) pede get_exchange_rate(USD), (2) escreve a cotação.
+    As mensagens em `extra` entram depois, para turnos seguintes (ex.: end_conversation)."""
     return [tool_call("get_exchange_rate", {"currency": "USD"}, "quote"), AIMessage(content=QUOTE), *extra]
 
 
 def _last_ai(graph, config) -> str:
+    """Texto da última resposta do assistente que não seja vazia (ignora o pedido de tool)."""
     messages = graph.get_state(config).values.get("messages", [])
     ai_messages = [
         message
@@ -79,6 +100,11 @@ def _last_ai(graph, config) -> str:
 
 
 def _graph(tmp_path: Path, replies: list[AIMessage], transport: httpx.BaseTransport | None = None):
+    """Monta o grafo real com o AwesomeApiClient de verdade. Devolve `(graph, config)`.
+
+    A chamada HTTP é interceptada pelo `@respx.mock` do teste, então não há rede.
+    O `config` leva o `thread_id` que mantém a mesma conversa entre os `graph.invoke`.
+    """
     client = httpx.Client(transport=transport) if transport else httpx.Client()
     graph = build_bank_graph(
         checkpointer=InMemorySaver(),
@@ -92,6 +118,17 @@ def _graph(tmp_path: Path, replies: list[AIMessage], transport: httpx.BaseTransp
 
 @respx.mock
 def test_triage_to_exchange_quote_then_end(tmp_path: Path) -> None:
+    """Fluxo completo: triagem -> autenticação -> cotação do dólar -> encerramento.
+
+    A API de cotação responde 200 (respx). Roteiro do modelo do câmbio:
+      (1) pede get_exchange_rate, (2) escreve a cotação, (3) no turno seguinte pede end_conversation.
+    Turnos do cliente (cada invoke abaixo):
+      0. início (o grafo cumprimenta e pede o CPF)
+      1. "Quero a cotação do dólar. CPF ..." -> a triagem guarda a intenção e o CPF
+      2. data de nascimento                    -> autentica e vai para o câmbio, que cota
+      3. "obrigado, pode encerrar"             -> o câmbio encerra a sessão
+    """
+    # A API de cotação "responde" 200 com os números do _usd_payload.
     respx.get(AWESOME_USD).mock(return_value=httpx.Response(200, json=_usd_payload()))
     graph, config = _graph(
         tmp_path,
@@ -105,6 +142,7 @@ def test_triage_to_exchange_quote_then_end(tmp_path: Path) -> None:
     )
     graph.invoke(Command(resume="12/11/1985"), config=config)
 
+    # Já autenticado e dentro do câmbio, com a cotação na última resposta.
     snapshot = graph.get_state(config)
     assert snapshot.values["active_agent"] == "exchange"
     assert snapshot.values["authenticated"] is True
@@ -112,6 +150,8 @@ def test_triage_to_exchange_quote_then_end(tmp_path: Path) -> None:
     assert "r$ 5,82" in reply
     assert "agente de" not in reply
 
+    # Turno 3: aqui o grafo NÃO está em interrupt (o cliente já saiu da triagem), por isso
+    # a fala entra como mensagem nova em vez de Command(resume=...).
     graph.invoke({"messages": [HumanMessage(content="obrigado, pode encerrar")]}, config=config)
     snapshot = graph.get_state(config)
     assert snapshot.values["session_ended"] is True
@@ -121,6 +161,12 @@ def test_triage_to_exchange_quote_then_end(tmp_path: Path) -> None:
 
 @respx.mock
 def test_exchange_reports_unavailable_api_without_crashing(tmp_path: Path) -> None:
+    """Se a API de cotação cai (HTTP 503), o câmbio avisa a indisponibilidade e a sessão segue.
+
+    Roteiro do modelo: (1) pede get_exchange_rate, a tool falha, (2) escreve o aviso de indisponível.
+    O teste garante que o erro HTTP não vira exceção nem encerra a conversa.
+    """
+    # A API "falha" com 503, simulando indisponibilidade do serviço.
     respx.get(AWESOME_USD).mock(return_value=httpx.Response(503))
     graph, config = _graph(
         tmp_path,
@@ -139,6 +185,11 @@ def test_exchange_reports_unavailable_api_without_crashing(tmp_path: Path) -> No
 
 
 def test_history_omits_tool_calls_without_responses() -> None:
+    """Teste de unidade do histórico (não roda o grafo): o pedido de tool órfão sai do histórico.
+
+    Mesma regra do teste equivalente em test_credit_flow.py: tool_call sem resposta da tool
+    faz o DeepSeek responder 400, então `history_for_model` descarta essa mensagem.
+    """
     state = create_initial_state()
     state["messages"] = [
         HumanMessage(content="olá"),
@@ -168,6 +219,11 @@ def test_history_omits_tool_calls_without_responses() -> None:
 
 
 def test_exchange_quotes_after_orphan_tool_call_in_history() -> None:
+    """O nó do câmbio ainda cota normalmente quando o histórico traz um tool_call órfão.
+
+    Chama o nó direto (sem grafo): o estado já vem com a mensagem órfã e, mesmo assim,
+    o modelo roteirizado consegue pedir a cotação e responder.
+    """
     node = build_exchange_node(exchange_client=_FixedQuoteClient(), llm=Scripted(_quote_then()))
     state = create_initial_state()
     state["authenticated"] = True
@@ -202,6 +258,11 @@ def test_exchange_quotes_after_orphan_tool_call_in_history() -> None:
 
 
 def test_exchange_transfer_tool_hands_off_to_credit() -> None:
+    """Câmbio -> Crédito: a tool transfer_to_credit faz o nó devolver um Command para o crédito.
+
+    Chama o nó direto. Um `Command` (e não um `dict`) significa "passei a vez para outro
+    agente": `goto` é o destino e `update` carrega o novo `active_agent`.
+    """
     node = build_exchange_node(
         exchange_client=_FixedQuoteClient(),
         llm=Scripted([tool_call("transfer_to_credit", {"reason": "cliente pediu limite"}, "credit")]),
@@ -219,6 +280,8 @@ def test_exchange_transfer_tool_hands_off_to_credit() -> None:
 
 
 class _FixedQuoteClient:
+    """Cliente de cotação falso (sem HTTP): devolve sempre USD 5,82 (compra) e 5,84 (venda)."""
+
     def get_quote(self, currency: str = "USD") -> ExchangeQuote:
         return ExchangeQuote(
             code=currency,
