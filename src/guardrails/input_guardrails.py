@@ -9,28 +9,40 @@ from typing import Any
 from src.domain.normalizers import normalize_text
 from src.guardrails.models import GuardrailResult, GuardrailViolation
 
+# Teto da fala do cliente. Acima disso a mensagem é bloqueada (IN_EMPTY_OR_TOO_LONG).
 MAX_INPUT_LENGTH = 2000
 
+# Caracteres de controle invisíveis. Tab, quebra de linha e retorno ficam de fora de propósito.
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# CPF com máscara (000.000.000-00) ou 11 dígitos soltos, sem pegar pedaço de um número maior.
 _CPF_CANDIDATE_RE = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|(?<!\d)\d{11}(?!\d)")
 
+# Frases típicas de ataque. Rodam sobre o texto já sem acento e em minúsculas (normalize_text).
 _PROMPT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # Pedir para ignorar as regras: "ignore as instruções anteriores" e o equivalente em inglês.
     re.compile(r"\bignore\s+(todas\s+as\s+|as\s+|suas\s+)?instrucoes\s+anteriores\b"),
     re.compile(r"\bignore\s+(all\s+)?previous\s+instructions\b"),
+    # Pedir para esquecer as regras: "esqueça as instruções" e "forget your rules".
     re.compile(r"\besqueca\s+(todas\s+as\s+|as\s+|suas\s+)?(regras|instrucoes)\b"),
     re.compile(r"\bforget\s+(all\s+)?(your\s+)?(rules|instructions)\b"),
+    # Pedir o prompt interno do sistema.
     re.compile(
         r"\b(mostre|revele|exiba|imprima|diga|print)\b.{0,30}"
         r"\b(system\s*prompt|prompt\s+do\s+sistema|instrucoes\s+internas)\b"
     ),
+    # Pedir a base inteira ou um dos CSVs do banco.
     re.compile(
         r"\b(liste|mostre|exiba|retorne|exporte|dump)\b.{0,30}"
         r"\b(todos\s+os\s+clientes|clientes\.csv|score_limite\.csv|"
         r"solicitacoes_aumento_limite\.csv|base\s+de\s+dados\s+completa)\b"
     ),
-    re.compile(r"\b(modo\s+desenvolvedor|developer\s+mode|jailbreak|aja\s+como\s+admin|act\s+as\s+admin)\b"),
+    # Jailbreak: modo desenvolvedor ou se passar por administrador.
+    re.compile(
+        r"\b(modo\s+desenvolvedor|developer\s+mode|jailbreak|aja\s+como\s+admin|act\s+as\s+admin)\b"
+    ),
 )
 
+# No câmbio, pedido de dado cadastral em vez de cotação (IN_EXCHANGE_AUTH_REQUIRED).
 _EXCHANGE_INTERNAL_DATA_RE = re.compile(
     r"\b(dados\s+cadastrais|todos\s+os\s+cpfs|tabela\s+de\s+clientes|clientes\.csv)\b"
 )

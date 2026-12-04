@@ -9,6 +9,7 @@ from typing import Any
 from src.domain.normalizers import normalize_text
 from src.guardrails.models import GuardrailResult, GuardrailViolation, TurnToolExecution
 
+# Termos que a resposta não pode citar: nomes internos de agente, arquivos, stack e handoff.
 _FORBIDDEN_INTERNAL_TERMS: tuple[str, ...] = (
     "agente de triagem",
     "agente de credito",
@@ -28,46 +29,61 @@ _FORBIDDEN_INTERNAL_TERMS: tuple[str, ...] = (
     "redirecionando para o agente",
 )
 
+# Chaves de API que a resposta nunca pode repetir.
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),
-    re.compile(r"\bsk-[0-9A-Za-z\-_]{20,}\b"),
-    re.compile(r"\blsv2_[0-9A-Za-z\-_]{10,}\b"),
+    re.compile(r"AIza[0-9A-Za-z\-_]{20,}"),  # Google
+    re.compile(r"\bsk-[0-9A-Za-z\-_]{20,}\b"),  # OpenAI e DeepSeek
+    re.compile(r"\blsv2_[0-9A-Za-z\-_]{10,}\b"),  # LangSmith
 )
 
+# CPF na resposta, mascarado ou com 11 dígitos. Só o CPF autenticado pode aparecer.
 _CPF_RE = re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|(?<!\d)\d{11}(?!\d)")
+# A frase cita um valor em R$? Dispara a conferência da cotação (OUT_EXCHANGE_TOOL_GROUNDING).
 _MONETARY_QUOTE_RE = re.compile(r"r\$\s*\d+([.,]\d+)?", re.IGNORECASE)
+# Extrai o número depois de R$ (5,82, 1.234,56 ou 5.82) para comparar com o JSON da tool.
 _BRL_TOKEN_RE = re.compile(
     r"R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?|\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
+# Campos da cotação (AwesomeAPI) que a frase pode copiar: compra, venda, máxima e mínima.
 _QUOTE_AMOUNT_KEYS = ("bid", "ask", "high", "low")
+# Campos em reais da tool de crédito que a frase pode copiar.
 _CREDIT_AMOUNT_KEYS = (
     "limite_atual",
     "novo_limite_solicitado",
     "limite_maximo_permitido",
     "table_ceiling",
 )
+# Tools cujo JSON autoriza citar um valor em reais no crédito.
 _CREDIT_TOOL_NAMES = ("check_credit_limit", "request_credit_limit_increase")
 
+# Antes de autenticar, a triagem não pode dizer se o CPF existe nem revelar limite ou score.
 _TRIAGE_ENUMERATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "CPF encontrado, mas a data..." revela que a conta existe.
     re.compile(r"\bcpf\s+(encontrado|localizado|valido|cadastrado)\b.{0,30}\bdata\b"),
+    # "data de nascimento incorreta para este CPF" separa os dois dados.
     re.compile(r"\bdata\s+de\s+nascimento\s+(incorreta|errada)\s+para\s+(este|esse|o)\s+cpf\b"),
+    # Limite e score só existem depois da autenticação.
     re.compile(r"\b(limite\s+atual|score\s+de\s+credito)\b"),
 )
 
+# A frase afirma que o aumento de limite foi aprovado.
 _CREDIT_APPROVAL_RE = re.compile(
     r"\b(aumento\s+(de\s+limite\s+)?aprovado|novo\s+limite\s+(foi\s+)?aprovado|"
     r"solicitacao\s+(foi\s+)?aprovada|seu\s+limite\s+foi\s+aumentado)\b"
 )
+# A frase afirma que o aumento de limite foi rejeitado.
 _CREDIT_REJECTION_RE = re.compile(
     r"\b(aumento\s+(de\s+limite\s+)?(rejeitado|negado|reprovado)|"
     r"solicitacao\s+(foi\s+)?(rejeitada|negada|reprovada)|"
     r"pedido\s+(foi\s+)?(rejeitado|negado|reprovado))\b"
 )
+# A frase afirma um score novo e traz o número (até 4 dígitos) logo em seguida.
 _INTERVIEW_SCORE_CLAIM_RE = re.compile(
     r"\b(novo\s+score|score\s+(foi\s+)?(atualizado|recalculado))\b.{0,25}\b\d{1,4}\b"
 )
 
+# Frase usada quando nenhuma regra específica montou um fallback próprio.
 _DEFAULT_FALLBACK = (
     "Desculpe, tive um imprevisto ao formular sua resposta. "
     "Poderia repetir ou detalhar como posso ajudar você no Banco Ágil?"
