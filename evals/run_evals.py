@@ -29,7 +29,12 @@ from src.agents.graph import build_bank_graph
 from src.agents.state import create_initial_state
 from src.config.llm import get_llm
 from src.config.logging import get_logger
-from src.config.observability import build_run_config, configure_observability
+from src.config.observability import (
+    build_langsmith_client,
+    build_run_config,
+    configure_observability,
+    mask_cpf_in_text,
+)
 from src.config.settings import Settings, get_settings
 from src.domain.exceptions import ExchangeAPIUnavailableError, LLMConfigurationError
 from src.domain.models import ExchangeQuote
@@ -102,7 +107,9 @@ def load_cases(agent: str) -> list[dict[str, Any]]:
 
 
 def _interrupted(snapshot: Any) -> bool:
-    return any(getattr(task, "interrupts", None) for task in (getattr(snapshot, "tasks", None) or []))
+    return any(
+        getattr(task, "interrupts", None) for task in (getattr(snapshot, "tasks", None) or [])
+    )
 
 
 def _prepare_workspace(root: Path, source_data: Path) -> None:
@@ -250,7 +257,11 @@ def run_suite(
             snapshot = _play_case(graph, case, settings=traces, provider_label=provider_label)
             run = EvalRun(_collect_outputs(snapshot, workspace))
             example = EvalExample(
-                inputs={"agent": case.get("agent"), "id": case.get("id"), "group": case.get("_group")},
+                inputs={
+                    "agent": case.get("agent"),
+                    "id": case.get("id"),
+                    "group": case.get("_group"),
+                },
                 outputs=dict(case.get("expected") or {}),
             )
             scores = [evaluator(run, example) for evaluator in evaluators]
@@ -262,13 +273,20 @@ def run_suite(
                     "descricao": case.get("descricao")
                     or str((case.get("expected") or {}).get("grounding_reference") or ""),
                     "mensagens": _format_turns(case.get("turns") or []),
-                    "resposta": "\n".join(str(text) for text in run.outputs.get("assistant_texts") or []),
+                    "resposta": "\n".join(
+                        str(text) for text in run.outputs.get("assistant_texts") or []
+                    ),
                     "scores": scores,
-                    "passed": all(item["score"] == 1.0 for item in scores if item["key"] in {
-                        "no_persona_leakage",
-                        "expected_tool_calls",
-                        "expected_state_outcome",
-                    }),
+                    "passed": all(
+                        item["score"] == 1.0
+                        for item in scores
+                        if item["key"]
+                        in {
+                            "no_persona_leakage",
+                            "expected_tool_calls",
+                            "expected_state_outcome",
+                        }
+                    ),
                 }
             )
 
@@ -284,9 +302,7 @@ def format_report(report: dict[str, Any]) -> str:
     metric_totals: dict[str, list[float]] = defaultdict(list)
     for group, items in grouped.items():
         passed = sum(1 for item in items if item["passed"])
-        lines.append(
-            f"\n{group_label_pt(group)}: {passed}/{len(items)} casos determinísticos"
-        )
+        lines.append(f"\n{group_label_pt(group)}: {passed}/{len(items)} casos determinísticos")
         local_metrics: dict[str, list[float]] = defaultdict(list)
         for item in items:
             for score in item["scores"]:
@@ -356,19 +372,25 @@ def _format_turns(turns: list[Any]) -> str:
     return "\n".join(f"{index}. {text}" for index, text in enumerate(lines, start=1))
 
 
-def _example_inputs(item: dict[str, Any]) -> dict[str, Any]:
+def _masked(text: Any, enabled: bool) -> str:
+    """Mascara CPF no texto que sai para o LangSmith. O anonymizer do Client só cobre runs."""
+    value = str(text or "")
+    return mask_cpf_in_text(value) if enabled else value
+
+
+def _example_inputs(item: dict[str, Any], mask_pii: bool = True) -> dict[str, Any]:
     """Campos em português que identificam o caso no dataset do LangSmith."""
     return {
-        "titulo": item.get("titulo") or item["id"],
-        "mensagens": item.get("mensagens") or "",
+        "titulo": _masked(item.get("titulo") or item["id"], mask_pii),
+        "mensagens": _masked(item.get("mensagens"), mask_pii),
         "grupo": group_label_pt(str(item.get("group") or "")),
         "id": item["id"],
     }
 
 
-def _example_reference(item: dict[str, Any]) -> dict[str, Any]:
+def _example_reference(item: dict[str, Any], mask_pii: bool = True) -> dict[str, Any]:
     """Texto esperado, em português, usado como referência no LangSmith."""
-    return {"esperado": item.get("descricao") or ""}
+    return {"esperado": _masked(item.get("descricao"), mask_pii)}
 
 
 def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) -> None:
@@ -376,12 +398,18 @@ def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) 
     if not settings.langsmith_tracing or not settings.langsmith_api_key.strip():
         return
     dataset_name = f"banco-agil-{agent}"
+    mask_pii = settings.langsmith_mask_pii
     try:
-        from langsmith import Client
         from langsmith.evaluation import evaluate
         from langsmith.utils import LangSmithNotFoundError
 
-        client = Client(api_url=settings.langsmith_endpoint, api_key=settings.langsmith_api_key)
+        # Cliente com anonymizer, que mascara CPF nas runs do experimento.
+        client = build_langsmith_client(settings)
+        if client is None:
+            print(
+                "LangSmith nao recebeu o experimento (cliente indisponivel). O relatorio local permanece valido."
+            )
+            return
         try:
             dataset = client.read_dataset(dataset_name=dataset_name)
         except LangSmithNotFoundError:
@@ -399,8 +427,8 @@ def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) 
         }
         missing = [
             {
-                "inputs": _example_inputs(item),
-                "outputs": _example_reference(item),
+                "inputs": _example_inputs(item, mask_pii),
+                "outputs": _example_reference(item, mask_pii),
             }
             for item in report["results"]
             if str(item["id"]) not in existing
@@ -413,8 +441,8 @@ def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) 
                 continue
             current_inputs = dict(getattr(example, "inputs", None) or {})
             current_outputs = dict(getattr(example, "outputs", None) or {})
-            desired_inputs = _example_inputs(item)
-            desired_outputs = _example_reference(item)
+            desired_inputs = _example_inputs(item, mask_pii)
+            desired_outputs = _example_reference(item, mask_pii)
             if current_inputs != desired_inputs or current_outputs != desired_outputs:
                 client.update_example(
                     example.id,
@@ -429,13 +457,13 @@ def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) 
             if item is None:
                 return {"resposta": "", "aprovado": False, "scores": []}
             return {
-                "resposta": item.get("resposta") or "",
+                "resposta": _masked(item.get("resposta"), mask_pii),
                 "aprovado": bool(item["passed"]),
                 "scores": [
                     {
                         "metrica": metric_label_pt(str(score["key"])),
                         "nota": score["score"],
-                        "comentario": score.get("comment") or "",
+                        "comentario": _masked(score.get("comment"), mask_pii),
                     }
                     for score in item["scores"]
                 ],
@@ -469,7 +497,7 @@ def _maybe_publish_langsmith(agent: str, provider: str, report: dict[str, Any]) 
                     return {
                         "key": label,
                         "score": match["score"],
-                        "comment": match.get("comment") or "",
+                        "comment": _masked(match.get("comment"), mask_pii),
                     }
 
                 _evaluator.__name__ = label

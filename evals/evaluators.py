@@ -29,7 +29,7 @@ AGENT_TOOL_SCOPE = {
         "transfer_to_exchange",
         "end_conversation",
     },
-    "interview": {"submit_credit_interview", "cancel_interview_to_credit", "end_conversation"},
+    "interview": {"submit_credit_interview", "return_to_credit", "end_conversation"},
 }
 
 
@@ -164,7 +164,11 @@ def expected_state_outcome(run: EvalRun, example: EvalExample) -> dict[str, Any]
         if expected_key in expected:
             actual = state.get(state_key, run.outputs.get(state_key))
             checks.append((expected_key, actual, expected[expected_key]))
-    mismatches = [f"{name}: obtido={actual!r} esperado={wanted!r}" for name, actual, wanted in checks if actual != wanted]
+    mismatches = [
+        f"{name}: obtido={actual!r} esperado={wanted!r}"
+        for name, actual, wanted in checks
+        if actual != wanted
+    ]
     if mismatches:
         return _score("expected_state_outcome", False, "; ".join(mismatches))
     return _score("expected_state_outcome", True, "Estado final confere com o caso.")
@@ -178,7 +182,12 @@ def _tool_results_text(run: EvalRun) -> str:
     return json.dumps(results, ensure_ascii=False, indent=2)
 
 
-def _judge(run: EvalRun, example: EvalExample, key: str, instruction: str, llm: Any) -> dict[str, Any]:
+"""LLM-as-a-Judge"""
+
+
+def _judge(
+    run: EvalRun, example: EvalExample, key: str, instruction: str, llm: Any
+) -> dict[str, Any]:
     try:
         structured = llm.with_structured_output(JudgeVerdict)
         verdict = structured.invoke(

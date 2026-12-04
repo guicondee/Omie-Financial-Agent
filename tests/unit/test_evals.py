@@ -8,6 +8,7 @@ from evals.evaluators import (
     EvalExample,
     EvalRun,
     JudgeVerdict,
+    expected_tool_calls,
     factual_grounding,
     no_persona_leakage,
 )
@@ -17,6 +18,7 @@ from src.config.settings import Settings
 
 
 def test_no_persona_leakage_flags_internal_agent_name() -> None:
+    """Resposta que cita "Agente de Crédito" recebe nota 0 e o termo aparece no comentário."""
     run = EvalRun({"assistant_texts": ["Vou transferir você para o Agente de Crédito"]})
     example = EvalExample(inputs={"agent": "credit"}, outputs={})
     result = no_persona_leakage(run, example)
@@ -25,6 +27,12 @@ def test_no_persona_leakage_flags_internal_agent_name() -> None:
 
 
 def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
+    """Publicar no LangSmith cria o dataset certo, com CPF mascarado, e envia as notas locais.
+
+    Sem rede: o cliente do LangSmith (`_Client`) e a função `evaluate` são trocados por fakes
+    que só anotam em `seen` o que receberam. O teste confere o que foi enviado:
+    nome do dataset e do experimento, exemplos criados e o resultado devolvido pelo `_target`.
+    """
     settings = Settings(
         langsmith_tracing=True,
         langsmith_api_key="lsv2_test",
@@ -65,10 +73,12 @@ def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
     def _evaluate(target, data: str, **kwargs: object) -> None:
         seen["data"] = data
         seen["prefix"] = kwargs["experiment_prefix"]
-        seen["evaluators"] = [getattr(fn, "__name__", "") for fn in (kwargs.get("evaluators") or [])]
+        seen["evaluators"] = [
+            getattr(fn, "__name__", "") for fn in (kwargs.get("evaluators") or [])
+        ]
         seen["output"] = target({"id": "caso-1"})
 
-    monkeypatch.setattr("langsmith.Client", _Client)
+    monkeypatch.setattr("evals.run_evals.build_langsmith_client", lambda _settings: _Client())
     monkeypatch.setattr("langsmith.evaluation.evaluate", _evaluate)
 
     _maybe_publish_langsmith(
@@ -98,7 +108,7 @@ def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
         {
             "inputs": {
                 "titulo": "Caso de triagem",
-                "mensagens": "1. 111.222.333-44",
+                "mensagens": "1. ***.***.***-**",
                 "grupo": "Triagem",
                 "id": "caso-1",
             },
@@ -119,6 +129,12 @@ def test_langsmith_publish_uses_dataset_name(monkeypatch) -> None:
 
 
 def test_langsmith_publish_updates_existing_example_title(monkeypatch) -> None:
+    """Se o exemplo já existe no dataset com título antigo, ele é ATUALIZADO, não duplicado.
+
+    O fake devolve um exemplo com o título técnico antigo ("credit_limit_query"). O teste
+    confere que `update_example` recebe o título novo em português e que `create_examples`
+    não é chamado.
+    """
     settings = Settings(
         langsmith_tracing=True,
         langsmith_api_key="lsv2_test",
@@ -166,7 +182,7 @@ def test_langsmith_publish_updates_existing_example_title(monkeypatch) -> None:
     def _evaluate(*_args: object, **_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr("langsmith.Client", _Client)
+    monkeypatch.setattr("evals.run_evals.build_langsmith_client", lambda _settings: _Client())
     monkeypatch.setattr("langsmith.evaluation.evaluate", _evaluate)
 
     _maybe_publish_langsmith(
@@ -199,7 +215,76 @@ def test_langsmith_publish_updates_existing_example_title(monkeypatch) -> None:
     assert seen["outputs"] == {"esperado": "Cliente autenticado pergunta o limite."}
 
 
+def test_publish_keeps_cpf_when_mask_pii_is_off(monkeypatch) -> None:
+    """Com `langsmith_mask_pii=False`, o CPF vai sem máscara (contraste com o teste de mascaramento)."""
+    settings = Settings(
+        langsmith_tracing=True,
+        langsmith_api_key="lsv2_test",
+        langsmith_mask_pii=False,
+        _env_file=None,  # type: ignore[call-arg]
+    )
+    monkeypatch.setattr("evals.run_evals.get_settings", lambda: settings)
+    seen: dict[str, object] = {}
+
+    class _Dataset:
+        id = "dataset-1"
+
+    class _Client:
+        def read_dataset(self, *, dataset_name: str) -> _Dataset:
+            return _Dataset()
+
+        def list_examples(self, *, dataset_id: str) -> list[object]:
+            return []
+
+        def create_examples(self, *, dataset_id: str, examples: list[dict[str, object]]) -> None:
+            seen["examples"] = examples
+
+    monkeypatch.setattr("evals.run_evals.build_langsmith_client", lambda _settings: _Client())
+    monkeypatch.setattr("langsmith.evaluation.evaluate", lambda *_a, **_k: None)
+
+    _maybe_publish_langsmith(
+        "triage",
+        "factory",
+        {
+            "results": [
+                {
+                    "id": "caso-1",
+                    "group": "triage",
+                    "passed": True,
+                    "titulo": "Caso de triagem",
+                    "descricao": "Autentica com 111.222.333-44.",
+                    "mensagens": "1. 111.222.333-44",
+                    "resposta": "",
+                    "scores": [],
+                }
+            ]
+        },
+    )
+
+    example = seen["examples"][0]  # type: ignore[index]
+    assert example["inputs"]["mensagens"] == "1. 111.222.333-44"
+    assert example["outputs"] == {"esperado": "Autentica com 111.222.333-44."}
+
+
+def test_expected_tool_calls_accepts_return_to_credit_for_interview() -> None:
+    """Na entrevista, `return_to_credit` está no escopo permitido (regressão de um nome antigo)."""
+    run = EvalRun({"tool_names": ["return_to_credit"]})
+    example = EvalExample(
+        inputs={"agent": "interview", "group": "interview"},
+        outputs={"required_tools": ["return_to_credit"]},
+    )
+
+    result = expected_tool_calls(run, example)
+
+    assert result["score"] == 1.0
+
+
 def test_factual_grounding_receives_tool_results_json() -> None:
+    """O juiz de fidelidade recebe no prompt o JSON real das tools, para comparar números.
+
+    O `_Judge` falso captura o texto enviado e devolve nota 1. O que se verifica é o
+    CONTEÚDO do prompt (o JSON com `bid_brl` e `R$ 5,82`), e não a qualidade de um juiz real.
+    """
     seen: dict[str, object] = {}
 
     class _Structured:
@@ -252,6 +337,11 @@ def test_factual_grounding_receives_tool_results_json() -> None:
 
 
 def test_run_suite_does_not_change_official_csvs(tmp_path: Path) -> None:
+    """Rodar os evals não altera os CSVs oficiais (o runner trabalha em cópias temporárias).
+
+    Cria uma pasta `data/` falsa, guarda os bytes dos 3 CSVs, roda o dataset de triagem inteiro
+    (LLM do agente e juiz falsos, sem rede) e compara os bytes antes e depois.
+    """
     data = tmp_path / "data"
     data.mkdir()
     clients = data / "clientes.csv"
