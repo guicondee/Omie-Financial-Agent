@@ -1,4 +1,14 @@
-"""Tools chamadas no retry do guardrail entram no metadata da mensagem final."""
+"""Tools chamadas no retry do guardrail entram no metadata da mensagem final.
+
+Contexto: o Output Guardrail recusa uma resposta que cita número sem ter consultado a tool
+(ex.: o modelo "chuta" um limite). O runner então faz UMA nova tentativa (retry) com um prompt
+de correção. Estes testes provam que, se no retry o modelo consulta a tool e acerta, a tool
+chamada no retry fica registrada na mensagem final (`response_metadata`), como se tivesse sido
+chamada na primeira volta.
+
+Sem esse registro, o guardrail não reconheceria a resposta corrigida como "com lastro".
+Os testes chamam o nó direto (sem grafo) e o modelo é o `Scripted`.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +34,11 @@ BANDS = (
 
 
 def test_credit_retry_tool_is_recorded_in_message_metadata(tmp_path: Path) -> None:
+    """Crédito: o retry do guardrail chama check_credit_limit e a tool entra no metadata.
+
+    Ana tem limite R$ 1.000. O "modelo" primeiro inventa R$ 9.000, o guardrail recusa, e no
+    retry ele consulta a tool e escreve o valor certo (R$ 1.000).
+    """
     csv_path = tmp_path / "clientes.csv"
     csv_path.write_text(
         "cpf,nome,data_nascimento,limite_atual,score_credito\n"
@@ -57,7 +72,9 @@ def test_credit_retry_tool_is_recorded_in_message_metadata(tmp_path: Path) -> No
 
     assert isinstance(result, dict)
     message = result["messages"][-1]
+    # A resposta final é a corrigida (R$ 1.000), e não a inventada (R$ 9.000).
     assert "R$ 1.000,00" in str(message.content)
+    # A tool chamada SÓ no retry aparece no registro da mensagem final.
     assert message.response_metadata["tool_names"] == ["check_credit_limit"]
     recorded = message.response_metadata["tool_results"]
     assert recorded[0]["tool_name"] == "check_credit_limit"
@@ -65,6 +82,8 @@ def test_credit_retry_tool_is_recorded_in_message_metadata(tmp_path: Path) -> No
 
 
 class _FixedQuoteClient:
+    """Cliente de cotação falso (sem HTTP): devolve sempre USD 5,82 (compra) e 5,84 (venda)."""
+
     def get_quote(self, currency: str = "USD") -> ExchangeQuote:
         return ExchangeQuote(
             code=currency,
@@ -80,6 +99,11 @@ class _FixedQuoteClient:
 
 
 def test_exchange_retry_tool_is_recorded_in_message_metadata() -> None:
+    """Câmbio: o retry do guardrail chama get_exchange_rate e a tool entra no metadata.
+
+    O "modelo" primeiro inventa "R$ 9,99", o guardrail recusa, e no retry ele consulta a
+    cotação e copia os números certos (compra 5,82 e venda 5,84).
+    """
     llm = Scripted(
         [
             # Primeira volta: cotação sem tool -> guardrail recusa.
@@ -99,6 +123,7 @@ def test_exchange_retry_tool_is_recorded_in_message_metadata() -> None:
 
     assert isinstance(result, dict)
     message = result["messages"][-1]
+    # Resposta final corrigida e tool do retry registrada, como no teste do crédito.
     assert "R$ 5,82" in str(message.content)
     assert message.response_metadata["tool_names"] == ["get_exchange_rate"]
     assert message.response_metadata["tool_results"][0]["output_data"]["bid"] == 5.82
