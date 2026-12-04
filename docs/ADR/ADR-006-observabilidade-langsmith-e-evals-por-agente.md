@@ -3,7 +3,8 @@
 - **Status:** Aceito
 - **Data:** 2026-11-29
 - **Atualização:** 2026-11-30 — O runner `uv run python -m evals.run_evals` executa os datasets em CSV temporário e marca cada turno com `source:eval`. O experimento no LangSmith registra a nota dessa execução. O Studio continua separado, via `uv run langgraph dev`, sem o Postgres do chat.
-- **Atualização:** 2026-12-01 — Os casos de `evals/datasets/credit.json` têm `titulo` e `descricao` em português, e esses campos vão para o LangSmith junto com `grupo` (em português). Ao publicar, os exemplos que já existem no dataset recebem `titulo`, `descricao` e `grupo` novos com `update_example`, sem criar duplicatas. O runner exige chave de modelo e roda o juiz em toda execução. Sem chave, o comando termina com código 2.
+- **Atualização:** 2026-12-01 — Todos os datasets têm `titulo` em português. `descricao` existe em crédito, câmbio e entrevista (nos demais, o runner usa `grounding_reference`). Esses campos vão para o LangSmith junto com `grupo` (em português). Ao publicar, os exemplos que já existem no dataset recebem `titulo`, `descricao` e `grupo` novos com `update_example`, sem criar duplicatas. O runner exige chave de modelo e roda o juiz em toda execução. Sem chave, o comando termina com código 2.
+- **Atualização:** 2026-12-03 — A publicação dos datasets passou a mascarar CPF. O `Client` vem de `build_langsmith_client` e seu anonymizer cobre as runs do experimento. Esse anonymizer não age em exemplos de dataset nem em comentários de feedback, então o runner aplica `mask_cpf_in_text` a esses textos quando `LANGSMITH_MASK_PII=true`. O escopo de tools da entrevista nos evals passou a usar `return_to_credit`, o nome real da tool.
 - **Decisores:** Equipe Banco Ágil
 
 ---
@@ -31,11 +32,11 @@ Adotaremos **LangSmith** como plataforma de observabilidade e avaliação, combi
    - **Evaluators determinísticos (Python puro, custo zero).** No LangSmith a coluna sai em português:
      - `no_persona_leakage` → `sem_vazamento_de_persona` — nenhuma resposta cita nomes internos de agentes ou termos de handoff.
      - `expected_tool_calls` → `ferramentas_esperadas` — as tools esperadas foram invocadas dentro do escopo.
-     - `expected_state_outcome` → `estado_final` — `authenticated`, `active_agent`, `session_ended`, `auth_attempts`.
+     - `expected_state_outcome` → `estado_final` — `authenticated`, `active_agent`, `session_ended`, `end_reason`, `score`, `limit`, `pending_limit_request`, `request_status` e `auth_attempts`, quando o caso os especifica.
    - **Evaluators qualitativos (LLM-as-a-Judge via `LLM Factory` + Pydantic `with_structured_output`):**
      - `factual_grounding` → `fidelidade_aos_numeros` — compara cotação, limite e score da frase com o JSON em `tool_results` (não só com a lista de nomes).
      - `tone_and_scope` → `tom_e_escopo` — tom respeitoso/objetivo, português e aderência ao escopo do agente. O raciocínio do juiz sai em português.
-   - **Datasets versionados no repositório (`evals/datasets/`):** um dataset por agente (`triage.json`, `exchange.json`, `credit.json`, `interview.json`) mais cenários multiagente (`e2e_handoffs.json`), executáveis via `uv run python -m evals.run_evals --agent <nome|all>`. Sem `--provider`, a factory resolve DeepSeek e, na ausência da chave, Gemini. `--provider deepseek|google` força o provedor e exige a chave correspondente.
+   - **Datasets versionados no repositório (`evals/datasets/`):** um dataset por agente (`triage.json`, `exchange.json`, `credit.json`, `interview.json`) mais cenários multiagente (`e2e_handoffs.json`) e casos de ataque (`adversarial_guardrails.json`), executáveis via `uv run python -m evals.run_evals --agent <nome|all>`. Sem `--provider`, a factory resolve DeepSeek e, na ausência da chave, Gemini. `--provider deepseek|google` força o provedor e exige a chave correspondente.
 4. **LangGraph Studio para inspeção local do grafo:**
    - `langgraph.json` aponta para `src/agents/graph.py:graph`.
    - `uv run langgraph dev` sobe a API em `http://127.0.0.1:2024` e abre o Studio.

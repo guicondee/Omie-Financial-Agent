@@ -3,7 +3,7 @@
 - **Fase de Execução:** Setup base no Passo 0 -> Datasets incrementais nos Passos 1 a 4 -> Execução completa e relatório no Passo 5
 - **ADRs Relacionados:** `ADR-003`, `ADR-005`, `ADR-006`, `ADR-007`
 - **Dependências de Spec:** `SPEC-000` a `SPEC-005`, `SPEC-007`
-- **Status:** Implementada (Passo 6 concluído em 2026-11-30 — cada caso de eval usa `build_run_config(..., source="eval")`; o experimento LangSmith registra a nota local e não executa o grafo de novo)
+- **Status:** Implementada (Passo 6 concluído em 2026-11-30 — cada caso de eval usa `build_run_config(..., source="eval")`; o experimento LangSmith registra a nota local e não executa o grafo de novo. Em 2026-12-01 o juiz passou a ser obrigatório e os casos ganharam título e descrição em português. Em 2026-12-03 a publicação dos datasets passou a mascarar CPF)
 
 ---
 
@@ -27,18 +27,22 @@ Especificar a camada de **observabilidade com LangSmith** (incluindo proteção 
 - `LANGSMITH_MASK_PII=true` (`true` | `false`, padrão `true`)
 
 ### 2.2. Inicialização e Degradação Graciosa
-- Função `configure_observability(settings: Settings) -> ObservabilityStatus`:
+- Função `configure_observability(settings: Settings | None = None) -> ObservabilityStatus`:
   - Verifica se `settings.langsmith_tracing` é `True` e `settings.langsmith_api_key` está preenchida.
-  - Caso contrário, retorna `enabled=False` e garante que o tracing remoto permaneça desativado sem lançar exceções.
-  - Quando ativo:
-    - Exporta as variáveis esperadas pelo runtime LangChain/LangGraph (`LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`).
-    - Instancia o `langsmith.Client` com `anonymizer` quando `LANGSMITH_MASK_PII=true`.
+  - Caso contrário, retorna `enabled=False` com o `reason` (`LANGSMITH_TRACING=false` ou `LANGSMITH_API_KEY nao configurada`), força `LANGSMITH_TRACING` e `LANGCHAIN_TRACING_V2` em `false` no ambiente e não lança exceções.
+  - Quando ativo, exporta as variáveis esperadas pelo runtime LangChain/LangGraph (`LANGSMITH_TRACING`, `LANGCHAIN_TRACING_V2`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`). Ela só configura o ambiente e não cria cliente.
+- Função `build_langsmith_client(settings: Settings | None = None) -> Client | None`:
+  - Chama `configure_observability`. Com tracing desligado, devolve `None`.
+  - Quando ativo, instancia o `langsmith.Client` com `anonymizer` se `LANGSMITH_MASK_PII=true`.
+  - Se a criação do cliente falhar, registra `WARNING` e devolve `None`.
 
 ### 2.3. Mascaramento de PII (`create_pii_anonymizer`)
 - Regra de anonimização sobre strings e estruturas aninhadas enviadas em traces:
   - CPF formatado (`\b\d{3}\.\d{3}\.\d{3}-\d{2}\b`) -> `***.***.***-**`
-  - CPF numérico isolado (`\b\d{11}\b`) -> `***********`
-- Aplicado via `langsmith.anonymizer.create_anonymizer` passado ao `LangChainTracer(client=client)` ou ao cliente LangSmith global da execução.
+  - CPF numérico isolado (`(?<!\d)\d{11}(?!\d)`, sem dígito colado antes ou depois) -> `***********`
+- A função `mask_cpf_in_text(text)` aplica as duas regras a uma string. `create_pii_anonymizer()` a aplica a cada string de uma estrutura aninhada.
+- Aplicado via `langsmith.anonymizer.create_anonymizer` passado ao `Client` que alimenta o `LangChainTracer(client=client)`. Os spans `@traceable` dos guardrails herdam o cliente do tracer pai, então também saem mascarados.
+- **O anonymizer do `Client` cobre apenas as runs** (entradas, saídas, metadata e erro). Ele não age em exemplos de dataset nem em comentários de feedback. Por isso o runner de evals aplica `mask_cpf_in_text` ao que publica nesses dois lugares (seção 3.4).
 - **Importante:** o mascaramento atua **exclusivamente nos payloads enviados ao LangSmith**; o estado interno em memória/PostgreSQL e a validação contra `data/clientes.csv` continuam recebendo o valor real normalmente.
 
 ### 2.4. Helper de `RunnableConfig` (`build_run_config`)
@@ -49,13 +53,16 @@ Especificar a camada de **observabilidade com LangSmith** (incluindo proteção 
       provider: str,
       active_agent: str,
       source: Literal["streamlit", "eval", "test"] = "streamlit",
+      *,
+      settings: Settings | None = None,
+      extra_tags: list[str] | None = None,
   ) -> dict[str, Any]:
   ```
 - Retorna:
   - `configurable`: `{"thread_id": thread_id}`
   - `metadata`: `{"thread_id": thread_id, "llm_provider": provider, "active_agent": active_agent, "source": source}`
-  - `tags`: `[f"provider:{provider}", f"agent:{active_agent}", f"source:{source}"]`
-  - `callbacks`: `[LangChainTracer(project_name=..., client=anonymized_client)]` quando o tracing com PII masking estiver ativo.
+  - `tags`: `[f"provider:{provider}", f"agent:{active_agent}", f"source:{source}"]` mais as `extra_tags` (os evals passam `case:<id>`).
+  - `callbacks`: `[LangChainTracer(project_name=..., client=client)]` sempre que o tracing estiver ligado (`build_langsmith_client` devolve cliente). O `client` leva o `anonymizer` só quando `LANGSMITH_MASK_PII=true`. Com tracing desligado, a chave `callbacks` não existe.
 
 ### 2.5. LangGraph Studio
 
@@ -107,6 +114,10 @@ Especificar a camada de **observabilidade com LangSmith** (incluindo proteção 
 }
 ```
 
+Campos opcionais de cada caso: `titulo` e `descricao`, em português, que vão para o LangSmith (sem `titulo`, vale o `id`; sem `descricao`, o runner usa `grounding_reference`).
+
+Campos de `expected` lidos por `expected_state_outcome`, todos opcionais: `expected_authenticated`, `expected_active_agent`, `expected_session_ended`, `expected_end_reason`, `expected_score`, `expected_limit`, `expected_pending_limit_request`, `expected_request_status` e `auth_attempts`.
+
 ### 3.3. Evaluators Obrigatórios (`evals/evaluators.py`)
 
 #### Determinísticos (score `0.0` ou `1.0`)
@@ -119,7 +130,7 @@ No LangSmith a coluna usa o nome em português.
 2. `expected_tool_calls` (`ferramentas_esperadas`):
    - Verifica se todas as `required_tools` esperadas foram chamadas durante a execução do caso e se nenhuma tool fora do escopo do agente foi invocada.
 3. `expected_state_outcome` (`estado_final`):
-   - Compara o estado final (`authenticated`, `active_agent`, `session_ended`, `auth_attempts` quando especificado) com o esperado no caso.
+   - Compara o estado final (`authenticated`, `active_agent`, `session_ended`, `end_reason`, `score`, `limit`, `pending_limit_request`, `request_status` e `auth_attempts`, quando especificados) com o esperado no caso.
 
 #### LLM-as-a-Judge (usando `get_llm()` + Pydantic `JudgeVerdict`)
 
@@ -141,11 +152,14 @@ class JudgeVerdict(BaseModel):
   - `uv run python -m evals.run_evals --agent credit --provider deepseek`
   - `uv run python -m evals.run_evals --agent credit --provider google --judge-provider deepseek` — o `--provider` explícito não faz fallback.
   - Sem chave de modelo, o comando imprime o erro da factory e termina com código 2. O juiz roda em toda execução.
+  - Código de saída: `0` quando todos os casos passam nas três métricas determinísticas, `1` quando algum falha e `2` sem chave de modelo. As notas do juiz não entram nesse código.
 - Comportamento:
   - Se `LANGSMITH_TRACING=true` e `LANGSMITH_API_KEY` configurada: cria/atualiza os datasets no LangSmith e executa via `langsmith.evaluation.evaluate(..., experiment_prefix=f"banco-agil-{agent}-{provider}")`, gerando experimentos comparáveis no dashboard do LangSmith.
   - Sem chave LangSmith: executa os mesmos evaluators localmente e imprime relatório consolidado no terminal (taxa de aprovação por agente e por métrica).
   - Cada turno do caso recebe `RunnableConfig` com `source=eval`, a tag `case:<id>` e o tracer de PII quando o tracing está ligado. O runner cria ou reutiliza o dataset `banco-agil-<agente>` e chama `evaluate` com esse nome. A função alvo devolve a nota já calculada e não percorre o grafo de novo.
-- **Isolamento de dados:** cada caso de eval roda com cópia isolada dos CSVs em diretório temporário (`tempfile.TemporaryDirectory`) e `InMemorySaver`, nunca sujando os arquivos em `data/`. O `pytest` usa tracing desligado mesmo que o `.env` local esteja ativo.
+- **Isolamento de dados:** cada caso de eval roda em diretório temporário (`tempfile.TemporaryDirectory`) com `InMemorySaver`, nunca sujando os arquivos em `data/`. `clientes.csv` e `solicitacoes_aumento_limite.csv` são recriados a cada caso a partir da semente oficial de cinco clientes. Só `score_limite.csv` é copiado de `data/` (com uma tabela padrão se o arquivo não existir). O `pytest` usa tracing desligado mesmo que o `.env` local esteja ativo.
+- **Cotação fixa:** os casos de câmbio usam `EvalAwesomeApiClient`, com USD a 5,82 e EUR a 6,20, e não chamam a AwesomeAPI. O caso `exchange_api_down` simula a API indisponível.
+- **PII na publicação:** o runner cria o cliente com `build_langsmith_client` (anonymizer nas runs do experimento) e, com `LANGSMITH_MASK_PII=true`, aplica `mask_cpf_in_text` a `titulo`, `mensagens` e `esperado` dos exemplos, e ao `resposta` e aos comentários das notas. Com `LANGSMITH_MASK_PII=false`, nada é mascarado.
 
 ---
 
